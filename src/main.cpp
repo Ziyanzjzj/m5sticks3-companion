@@ -90,6 +90,56 @@ static void handleAudio(const uint8_t* payload, size_t len) {
   audio::enqueue_play(pcm, n_samples, sample_rate);
 }
 
+// Callback: audio module fires this for every captured chunk while in
+// MODE_RECORDING. We prepend the WUFF header and publish to MQTT so the
+// PWA can hear the dog. Runs on the audio task; keep it short.
+static constexpr uint16_t kRecordSampleRate = 16000;
+static void onRecordedChunk(const int16_t* pcm, size_t n_samples) {
+  static uint8_t buf[2 + 2048 + AUDIO_CHUNK_HEADER_BYTES];  // 1024 samples * 2 + headroom
+  size_t pcm_bytes = n_samples * sizeof(int16_t);
+  if (pcm_bytes + AUDIO_CHUNK_HEADER_BYTES > sizeof(buf)) return;
+
+  buf[0] = AUDIO_CHUNK_MAGIC0;
+  buf[1] = AUDIO_CHUNK_MAGIC1;
+  buf[2] = AUDIO_CHUNK_MAGIC2;
+  buf[3] = AUDIO_CHUNK_MAGIC3;
+  buf[4] = kRecordSampleRate & 0xFF;
+  buf[5] = (kRecordSampleRate >> 8) & 0xFF;
+  buf[6] = 1;     // channels (mono)
+  buf[7] = 16;    // bits per sample
+  memcpy(buf + AUDIO_CHUNK_HEADER_BYTES, pcm, pcm_bytes);
+  net::publish(TOPIC_SUFFIX_AUDIO_FROM, buf, AUDIO_CHUNK_HEADER_BYTES + pcm_bytes);
+}
+
+// Push the current buddy state to MQTT whenever it changes.
+// (Buddy itself is UI-only; we observe it from the glue layer.)
+static void publishStateIfChanged() {
+  static buddy::State last_published = buddy::STATE_COUNT;
+  buddy::State s = buddy::current_state();
+  if (s == last_published) return;
+  last_published = s;
+
+  static const char* const NAMES[] = {
+    "sleep", "idle", "busy", "attention", "celebrate", "dizzy", "heart"
+  };
+  if (s >= buddy::STATE_COUNT) return;
+  char json[64];
+  snprintf(json, sizeof(json), "{\"state\":\"%s\"}", NAMES[s]);
+  net::publish_json(TOPIC_SUFFIX_STATE, json);
+}
+
+// Push-to-talk: holding button B starts a record stream; releasing stops.
+// The chunk callback above fires while held; the phone PWA hears it.
+static void handlePushToTalk() {
+  if (M5.BtnB.wasPressed()) {
+    audio::start_record_stream(kRecordSampleRate);
+    buddy::set_state(buddy::BUSY, 0);
+  } else if (M5.BtnB.wasReleased()) {
+    audio::stop_record_stream();
+    buddy::set_state(buddy::IDLE, 0);
+  }
+}
+
 // ---- Arduino entry points ----
 
 void setup() {
@@ -104,6 +154,8 @@ void setup() {
   net::on(TOPIC_SUFFIX_CMD,      handleCmd);
   net::on(TOPIC_SUFFIX_MSG_TO,   handleMsg);
   net::on(TOPIC_SUFFIX_AUDIO_TO, handleAudio);
+
+  audio::on_record_chunk(onRecordedChunk);
 }
 
 void loop() {
@@ -111,5 +163,7 @@ void loop() {
   net::tick();
   audio::tick();
   buddy::tick();
+  handlePushToTalk();
+  publishStateIfChanged();
   delay(2);
 }

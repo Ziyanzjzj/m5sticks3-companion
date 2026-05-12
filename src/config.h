@@ -19,7 +19,9 @@
 #define TOPIC_SUFFIX_AUDIO_FROM  "audio/from-pet"
 
 // ---------- Intervals ----------
-#define NET_STATUS_PUBLISH_INTERVAL_MS   30000UL   // status JSON every 30 s
+// Doubles as a heartbeat: the PWA marks the device offline if no `status`
+// arrives within 30 s, so we keep this comfortably below that window.
+#define NET_STATUS_PUBLISH_INTERVAL_MS    7000UL   // status JSON every 7 s
 #define NET_WIFI_RECONNECT_MIN_MS         1000UL
 #define NET_WIFI_RECONNECT_MAX_MS        60000UL   // exponential backoff cap
 #define NET_MQTT_RECONNECT_MIN_MS         1000UL
