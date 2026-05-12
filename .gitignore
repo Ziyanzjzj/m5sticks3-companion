@@ -1,0 +1,23 @@
+# 参考资料是只读 clone 来的，不纳入本仓库版本管理
+references/
+
+# PlatformIO
+.pio/
+.pioenvs/
+.piolibdeps/
+.vscode/
+build/
+dist/
+
+# 秘密配置（WiFi / MQTT 凭证）
+src/secrets.h
+*.local.env
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 编辑器
+*.swp
+*.swo
+*~
