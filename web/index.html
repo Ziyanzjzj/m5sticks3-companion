@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#1a1a2e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="WuffPet" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+  <link rel="apple-touch-icon" href="icons/icon-192.svg" />
+  <link rel="stylesheet" href="style.css" />
+  <title>WuffPet 控制台</title>
+</head>
+<body>
+  <!-- mqtt.js from CDN; used by mqtt-client.js via window.mqtt -->
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+
+  <!-- ============== 配置页 ============== -->
+  <section id="page-config" class="page" hidden>
+    <header class="page-header">
+      <h1>狗狗连接配置</h1>
+    </header>
+    <form id="form-config" class="card">
+      <label>
+        <span>MQTT Broker (wss://)</span>
+        <input type="text" id="cfg-broker" placeholder="wss://xxx.s1.eu.hivemq.cloud:8884/mqtt" required />
+      </label>
+      <label>
+        <span>用户名</span>
+        <input type="text" id="cfg-username" autocomplete="username" />
+      </label>
+      <label>
+        <span>密码</span>
+        <input type="password" id="cfg-password" autocomplete="current-password" />
+      </label>
+      <label>
+        <span>Pet ID</span>
+        <input type="text" id="cfg-petid" placeholder="puppy01" value="puppy01" required />
+      </label>
+      <div class="row gap">
+        <button type="submit" class="primary">连接</button>
+        <button type="button" id="btn-config-cancel" class="ghost">取消</button>
+      </div>
+      <p class="hint">数据只存在本机 localStorage 里。HTTPS / localhost 才能用麦克风。</p>
+    </form>
+  </section>
+
+  <!-- ============== 主页 ============== -->
+  <section id="page-main" class="page" hidden>
+    <header class="status-bar">
+      <span id="conn-dot" class="dot dot-off" title="连接状态"></span>
+      <span id="conn-text">未连接</span>
+      <span class="spacer"></span>
+      <span id="battery" class="badge">🔋 --</span>
+      <span id="rssi" class="badge">📶 --</span>
+      <span id="heartbeat" class="badge" title="最后心跳">⏱ --</span>
+      <button id="btn-settings" class="icon-btn" title="设置">⚙</button>
+    </header>
+
+    <main class="main-wrap">
+      <div id="offline-banner" class="offline-banner" hidden>
+        狗狗已离线，语音和指令暂不可用。文字消息会在它上线后送达。
+      </div>
+
+      <section class="card dog-card">
+        <div id="dog-emoji" class="dog-emoji">🐶</div>
+        <div id="dog-state" class="dog-state">idle</div>
+        <div id="dog-state-cn" class="dog-state-cn">发呆中…</div>
+      </section>
+
+      <section class="card">
+        <h2>语音对讲</h2>
+        <div class="voice-row">
+          <button id="btn-ptt" class="ptt">
+            <span class="ptt-label">按住说话</span>
+          </button>
+        </div>
+        <div class="meters">
+          <label>麦克风</label>
+          <div class="meter"><div id="meter-mic" class="meter-fill"></div></div>
+          <label>狗的声音</label>
+          <div class="meter"><div id="meter-spk" class="meter-fill spk"></div></div>
+        </div>
+        <p id="voice-hint" class="hint">第一次说话前请点击页面任意位置以激活音频。</p>
+      </section>
+
+      <section class="card">
+        <h2>给狗发消息</h2>
+        <form id="form-msg" class="row gap">
+          <input type="text" id="msg-input" maxlength="120" placeholder="想对她说的话…" />
+          <button type="submit" class="primary">发送</button>
+        </form>
+        <div class="cmd-grid">
+          <button class="cmd-btn" data-cmd="celebrate">🎉<br>庆祝</button>
+          <button class="cmd-btn" data-cmd="heart">💕<br>爱心</button>
+          <button class="cmd-btn" data-cmd="play">🎾<br>玩耍</button>
+          <button class="cmd-btn" data-cmd="sleep">💤<br>睡觉</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>狗狗说</h2>
+        <ul id="msg-list" class="msg-list">
+          <li class="empty">还没收到狗狗的消息</li>
+        </ul>
+      </section>
+
+      <footer class="footer">
+        <small>WuffPet · 给最想她的你</small>
+      </footer>
+    </main>
+  </section>
+
+  <script type="module" src="app.js"></script>
+  <script>
+    // service worker registration (best-effort)
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js').catch((e) => console.warn('sw reg fail', e));
+      });
+    }
+  </script>
+</body>
+</html>
