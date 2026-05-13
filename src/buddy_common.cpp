@@ -5,11 +5,11 @@
 // the helpers below; only buddy.cpp's renderer flushes the canvas to the
 // display each frame.
 //
-// Coordinate system (landscape, M5.Display.setRotation(3)):
-//   x: 0 .. 239
+// Coordinate system (portrait, M5.Display.setRotation(0)):
+//   x: 0 .. 134  (135 px wide; ASCII art 12*6 = 72 px fits comfortably)
 //   y: 0  ..  15   — top status / message strip
-//      16 .. 122   — buddy art (5 rows of 8 px = 40 px, vertically centered)
-//      123.. 134   — bottom status strip (battery, connection)
+//      16 .. 227   — buddy art (5 rows of 8 px = 40 px, vertically centered)
+//      228.. 239   — bottom status strip (battery, connection)
 
 #include "buddy_common.h"
 #include <M5Unified.h>
@@ -17,8 +17,9 @@
 #include <string.h>
 
 // ──────────────── geometry ────────────────
-const int BUDDY_CANVAS_W = 240;
-const int BUDDY_CANVAS_H = 135;
+// Portrait orientation on the M5StickS3 1.14" panel.
+const int BUDDY_CANVAS_W = 135;
+const int BUDDY_CANVAS_H = 240;
 const int BUDDY_MSG_H    = 16;
 const int BUDDY_STATUS_H = 12;
 const int BUDDY_CHAR_W   = 6;     // default GFX 5x7 font, 1 px spacing

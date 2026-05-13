@@ -145,7 +145,8 @@ static void handlePushToTalk() {
 void setup() {
   auto cfg = M5.config();
   M5.begin(cfg);
-  M5.Display.setRotation(3);
+  M5.Display.setRotation(0);             // portrait, USB-C / button A at bottom
+  M5.Display.fillScreen(0x0000);          // wipe any previous-firmware framebuffer
 
   net::begin();
   buddy::begin();
