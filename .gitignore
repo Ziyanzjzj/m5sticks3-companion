@@ -21,3 +21,5 @@ Thumbs.db
 *.swp
 *.swo
 *~
+node_modules/
+tools/device-probe/out/

@@ -123,9 +123,11 @@ off  len  字段
   "anim": "eat", "mode": "sync", "act": "eat",
   "unread": 1, "page": "pet", "asleep": false,
   "stats": { "food": 72, "mood": 80, "energy": 64, "love": 91 },
-  "time_synced": true, "last_event_seq": 1234
+  "time_synced": true, "last_event_seq": 1234, "volume": 150
 }
 ```
+
+`volume`（0..255）为可选字段；自由模式下 `act` 为 `""`。
 
 PWA：retained 的旧 `status` 也会立即收到，用 `ts` 与 `online` 判断是否在线（`online=="1"` 且 30 s 内收到过心跳）。
 
@@ -155,6 +157,9 @@ PWA：retained 的旧 `status` 也会立即收到，用 `ts` 与 `online` 判断
 补拉：手机发 `log/req`：`{ "since_seq": 1200 }` → 设备从 `since_seq+1` 起按 seq 升序，
 每批 ≤ 20 条发到 `log`：`{ "events": [ ... ], "upto": 1220, "more": true }`；`more:false` 为最后一批。
 设备只保留最近的环形窗口，早于窗口的不再返回。手机按 `seq` 去重并本地持久化（IndexedDB/localStorage）。
+- 对同一次 `log/req`，设备**连续发完所有批次**（每批 ≤20，最后一批 `more:false`），不等手机确认。
+- 手机在收到 `more:true` 后约 2 s 未见下一批，则以 `since_seq = upto` 重新请求。
+- 区间为空时设备回 `{"events":[],"upto":<last_seq>,"more":false}`。
 
 ## 7. 一次性指令（`cmd`）
 
@@ -236,3 +241,33 @@ PWA：retained 的旧 `status` 也会立即收到，用 `ts` 与 `online` 判断
 - **URL 快捷同步**：`index.html?act=eat`、`?act=work&dur=0`、`?act=free` → 打开即连接并发布 presence，
   显示「已同步」。供 iOS 快捷指令 / 安卓 Tasker 自动化调用（README 写配置步骤）。
 - 离线时消息进入本地待发队列，连上后自动发出。
+
+## 10. 固件实现说明
+
+模块：`src/core.{h,cpp}`（纯逻辑：WUF2 解析/组装、事件环、属性衰减、presence、按键/体感状态机，主机可测）、
+`store.cpp`（LittleFS：`/inbox.bin` 消息、`/v/<id>` 语音 ≤900 KB 超出淘汰最旧、`/ev.bin` 512 条事件环、`/stats.bin`）、
+`inbox.cpp`（收发消息/语音/回执、定时、播放、录音）、`pet.cpp`（presence、自由模式、属性、事件与补拉、cmd、体感、status）、
+`ui.cpp`（页面/按键/菜单/提醒/调暗）、`net.cpp`（WiFi+MQTT TLS+NTP；`-DNET_SERIAL_BRIDGE` 时走 USB 串口桥）。
+
+按键速查：
+
+| | A 单击 | A 长按 | B 单击 | B 双击 | B 长按 |
+|---|---|---|---|---|---|
+| 宠物页 | 看未读 / 摸头 | 录音，松手发 | 消息列表 | 想你 | 互动菜单 |
+| 消息详情 | 文字:下一条未读 / 语音:播放停止 | 录音回复 | 更早一条 | 回宠物页 | 快捷回复 |
+| 消息列表 | 打开 | 录音 | 光标下移(到底→状态页) | 回宠物页 | — |
+| 状态页 | — | 录音 | 回宠物页 | 回宠物页 | — |
+| 菜单 | 确认 | — | 下移 | 关闭 | — |
+
+屏幕变暗时第一次按键只亮屏。PWR 键只亮屏。
+
+测试：
+- 主机单测：`test/host/run.sh`（g++ + ASan/UBSan）。
+- 真机端到端：`cd tools/device-probe && npm install --no-bin-links`，然后
+  - 设备连 WiFi + 真 broker：`node probe.js`（凭据从 `src/secrets.h` 读取，不打印）；
+  - 无 WiFi/凭据的台架：`pio run -e bridge -t upload` 后 `node probe.js --bridge --local`
+    （串口桥 + 进程内 aedes broker，固件应用逻辑完全相同，仅链路不同）；
+  - bridge 固件额外接受仅供台架使用的 cmd：`_btn`（注入按键，走同一按键状态机）、`_shot`（截屏）、`_test_events`；
+    探针借此自动测完 §8.1 的按键流程（读/听回执、摸头、想你、菜单、快捷回复、设备录音），截图存 `tools/device-probe/out/`。
+    WiFi 正式固件不含这些指令。
+  - `--watch 120` 额外监听设备上行，用于人工按键测试（校验设备语音 WUF2、自动回 receipt/to-pet）。
