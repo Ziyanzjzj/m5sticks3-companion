@@ -1,0 +1,366 @@
+// Messages: inbox/voice/receipt topics, WUF2 assembly, scheduled show_at,
+// voice playback, device recording + quick replies. Contract §3, §8.1-8.3.
+#include "app.h"
+#include "audio.h"
+#include "config.h"
+#include "net.h"
+
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <esp_random.h>
+#include <atomic>
+#include <string.h>
+
+namespace inbox {
+
+namespace {
+core::VoiceAssembler g_asm;
+
+// playback
+char g_play_id[24] = "";
+uint32_t g_play_off = 0, g_play_total = 0, g_play_start = 0, g_play_dur = 1;
+uint16_t g_play_sr = 8000;
+
+// recording (16 kHz, <= 20 s, PSRAM buffer filled by the audio task)
+constexpr uint32_t REC_CAP = VOICE_REC_SR * VOICE_MAX_MS / 1000;
+int16_t* g_rec = nullptr;
+std::atomic<uint32_t> g_rec_n{0};
+std::atomic<bool> g_rec_on{false};
+uint32_t g_rec_start = 0;
+
+// outgoing voice stream
+bool g_sending = false;
+char g_send_id[24];
+uint32_t g_send_n = 0;
+uint16_t g_send_seq = 0, g_send_total = 0;
+
+void receipt(const char* id, const char* status) {
+  char b[128];
+  snprintf(b, sizeof b, "{\"id\":\"%s\",\"status\":\"%s\",\"ts\":%u}", id, status,
+           (unsigned)pet::now_ts());
+  net::post(T_RECEIPT, b);
+}
+
+bool visible(const store::Msg& m) {
+  return (m.flags & store::F_OUT) || core::msg_visible(m.show_at, pet::now_ts(), pet::time_synced());
+}
+
+std::string new_id() {
+  uint64_t ms = pet::time_synced() ? (uint64_t)pet::now_ts() * 1000 + millis() % 1000 : millis();
+  return core::make_msg_id('d', ms, esp_random());
+}
+
+// Store a new incoming message; notify now unless scheduled for later.
+void accept(store::Msg& m) {
+  store::Msg* s = store::add(m);
+  if (visible(*s)) s->flags |= store::F_SHOWN;
+  bool shown = s->flags & store::F_SHOWN;
+  store::save();
+  receipt(m.id, "delivered");
+  pet::msg_received();
+  if (shown) ui::notify_new();
+  net::status_now();
+}
+
+void on_inbox(const uint8_t* p, size_t n) {
+  JsonDocument d;
+  if (deserializeJson(d, p, n)) return;
+  const char* id = d["id"] | "";
+  const char* type = d["type"] | "";
+  if (!core::valid_id(id)) return;
+  Serial.printf("[inbox] meta %s %s\n", id, type);
+  if (store::find(id)) { receipt(id, "delivered"); return; }   // QoS1 redelivery
+  uint32_t ts = d["ts"] | 0u;
+  if (!ts) ts = pet::now_ts();
+  uint32_t show_at = d["show_at"] | 0u;
+  if (!strcmp(type, "voice")) {
+    uint16_t chunks = d["chunks"] | 0;
+    if (chunks > 400) return;
+    g_asm.get(id, millis()).meta(d["dur_ms"] | 0u, d["sr"] | 8000, chunks, ts, show_at, millis());
+    return;
+  }
+  if (strcmp(type, "text")) return;
+  store::Msg m = {};
+  strncpy(m.id, id, sizeof m.id - 1);
+  m.type = store::T_TEXT;
+  m.ts = ts;
+  m.show_at = show_at;
+  const char* t = d["text"] | "";
+  size_t len = strlen(t);
+  if (len > sizeof m.text - 1) {           // cut on a UTF-8 boundary
+    len = sizeof m.text - 1;
+    while (len && ((uint8_t)t[len] & 0xC0) == 0x80) len--;
+  }
+  memcpy(m.text, t, len);
+  accept(m);
+}
+
+void on_voice(const uint8_t* p, size_t n) {
+  core::Wuf2 w;
+  if (!core::wuf2_parse(p, n, w) || w.total > 400) return;
+  if (store::find(w.id)) return;                                // late duplicate
+  g_asm.get(w.id, millis()).chunk(w, millis());
+}
+
+void on_receipt(const uint8_t* p, size_t n) {
+  JsonDocument d;
+  if (deserializeJson(d, p, n)) return;
+  store::Msg* m = store::find(d["id"] | "");
+  const char* st = d["status"] | "";
+  if (!m || !(m->flags & store::F_OUT)) return;
+  if (!strcmp(st, "read") || !strcmp(st, "played")) {
+    m->flags |= store::F_READ;
+    store::save();
+  }
+}
+
+void finish_voice(uint32_t now) {
+  int i = g_asm.ready(now, VOICE_ASM_TIMEOUT_MS);
+  if (i < 0) return;
+  const core::VoiceAsm& a = g_asm.slots[i];
+  bool partial = false;
+  std::vector<int16_t> pcm = a.finish(partial);
+  store::Msg m = {};
+  strncpy(m.id, a.id.c_str(), sizeof m.id - 1);
+  m.type = store::T_VOICE;
+  m.sr = a.sr;
+  m.ts = a.has_meta && a.ts ? a.ts : pet::now_ts();
+  m.show_at = a.has_meta ? a.show_at : 0;
+  m.dur_ms = (uint32_t)((uint64_t)pcm.size() * 1000 / m.sr);
+  if (partial) m.flags |= store::F_PARTIAL;
+  Serial.printf("[inbox] voice %s done: %u/%u chunks, %u ms%s\n", m.id, a.n_got, a.total,
+                (unsigned)m.dur_ms, partial ? " PARTIAL" : "");
+  g_asm.drop(i);
+  if (pcm.empty() || !store::voice_write(m, pcm.data(), pcm.size())) {
+    Serial.println("[inbox] voice store failed");
+    return;
+  }
+  accept(m);
+}
+
+void tick_scheduled() {
+  bool changed = false;
+  for (int i = 0; i < store::count(); i++) {
+    store::Msg& m = store::at(i);
+    if ((m.flags & (store::F_OUT | store::F_SHOWN)) || !visible(m)) continue;
+    m.flags |= store::F_SHOWN;
+    changed = true;
+  }
+  if (changed) { store::save(); ui::notify_new(); net::status_now(); }
+}
+
+void tick_play() {
+  if (!g_play_id[0]) return;
+  store::Msg* m = store::find(g_play_id);
+  if (!m || audio::mode() == audio::MODE_RECORDING) { g_play_id[0] = 0; return; }
+  static int16_t buf[1024];
+  while (g_play_off < g_play_total) {
+    uint32_t n = min<uint32_t>(1024, g_play_total - g_play_off);
+    n = store::voice_read(*m, g_play_off, buf, n);
+    if (!n) { g_play_total = g_play_off; break; }
+    if (!audio::enqueue_play(buf, n, g_play_sr)) break;   // queue full: retry next tick
+    g_play_off += n;
+  }
+  if (g_play_off >= g_play_total && !audio::is_playing() && millis() - g_play_start > 300) {
+    if (!(m->flags & store::F_READ)) {
+      m->flags |= store::F_READ;
+      store::save();
+      receipt(m->id, "played");
+      pet::event(core::EV_PLAYED, m->id, "", m->dur_ms);
+      pet::msg_consumed();
+      net::status_now();
+    }
+    g_play_id[0] = 0;
+  }
+}
+
+void tick_send() {
+  if (!g_sending || !net::connected() || !net::outbox_empty()) return;
+  static uint8_t buf[core::WUF2_HDR + 2048];
+  for (int k = 0; k < 4 && g_send_seq < g_send_total; k++) {
+    uint32_t off = (uint32_t)g_send_seq * 1024;
+    uint32_t n = min<uint32_t>(1024, g_send_n - off);
+    size_t len = core::wuf2_build(buf, sizeof buf, VOICE_REC_SR, g_send_seq, g_send_total,
+                                  g_send_id, g_rec + off, n);
+    if (!net::publish(T_VOICE_FROM, buf, len)) return;
+    g_send_seq++;
+  }
+  if (g_send_seq >= g_send_total) {
+    g_sending = false;
+    Serial.printf("[inbox] voice %s sent (%u chunks)\n", g_send_id, g_send_total);
+  }
+}
+
+store::Msg* add_sent(const char* id, uint8_t type, const char* text, uint32_t dur) {
+  store::Msg m = {};
+  strncpy(m.id, id, sizeof m.id - 1);
+  m.type = type;
+  m.flags = store::F_OUT | store::F_SHOWN;
+  m.ts = pet::now_ts();
+  m.dur_ms = dur;
+  m.sr = VOICE_REC_SR;
+  strncpy(m.text, text, sizeof m.text - 1);
+  store::Msg* s = store::add(m);
+  store::save();
+  return s;
+}
+}  // namespace
+
+// ---------- public ----------
+void begin() {
+  g_rec = (int16_t*)ps_malloc(REC_CAP * sizeof(int16_t));
+  audio::on_record_chunk([](const int16_t* pcm, size_t n) {
+    if (!g_rec_on.load() || !g_rec) return;
+    uint32_t k = g_rec_n.load();
+    size_t m = min<size_t>(n, REC_CAP - k);
+    memcpy(g_rec + k, pcm, m * sizeof(int16_t));
+    g_rec_n.store(k + m);
+  });
+  net::on(T_INBOX_TO, on_inbox);
+  net::on(T_VOICE_TO, on_voice);
+  net::on(T_RECEIPT_TO, on_receipt);
+}
+
+void tick() {
+  uint32_t now = millis();
+  finish_voice(now);
+  static uint32_t last = 0;
+  if (now - last >= 1000) { last = now; tick_scheduled(); }
+  tick_play();
+  if (g_rec_on && (g_rec_n.load() >= REC_CAP || now - g_rec_start >= VOICE_MAX_MS + 500)) rec_finish();
+  tick_send();
+}
+
+int unread() {
+  int n = 0;
+  for (int i = 0; i < store::count(); i++) {
+    const store::Msg& m = store::at(i);
+    if (!(m.flags & (store::F_OUT | store::F_READ)) && visible(m)) n++;
+  }
+  return n;
+}
+
+int list(store::Msg** out, int max) {
+  int n = 0;
+  for (int i = store::count() - 1; i >= 0 && n < max; i--)
+    if (visible(store::at(i))) out[n++] = &store::at(i);
+  return n;
+}
+
+store::Msg* oldest_unread() {
+  for (int i = 0; i < store::count(); i++) {
+    store::Msg& m = store::at(i);
+    if (!(m.flags & (store::F_OUT | store::F_READ)) && visible(m)) return &m;
+  }
+  return nullptr;
+}
+
+store::Msg* older_than(const store::Msg* cur) {
+  int i = cur ? (int)(cur - &store::at(0)) : store::count();
+  for (i--; i >= 0; i--) if (visible(store::at(i))) return &store::at(i);
+  return nullptr;
+}
+
+void open(store::Msg* m) {
+  if (!m || m->type != store::T_TEXT || (m->flags & (store::F_OUT | store::F_READ))) return;
+  m->flags |= store::F_READ;
+  store::save();
+  receipt(m->id, "read");
+  pet::event(core::EV_READ, m->id);
+  pet::msg_consumed();
+  net::status_now();
+}
+
+void toggle_play(store::Msg* m) {
+  if (!m || m->type != store::T_VOICE) return;
+  if (is_playing(m)) { stop_play(); return; }
+  if (!(m->flags & store::F_FILE)) return;     // outgoing voice: not kept
+  stop_play();
+  strncpy(g_play_id, m->id, sizeof g_play_id - 1);
+  g_play_off = 0;
+  g_play_total = m->vbytes / 2;
+  g_play_sr = m->sr ? m->sr : 8000;
+  g_play_start = millis();
+  g_play_dur = m->dur_ms ? m->dur_ms : 1;
+}
+
+void stop_play() {
+  if (!g_play_id[0]) return;
+  g_play_id[0] = 0;
+  audio::stop_play();
+}
+
+bool is_playing(const store::Msg* m) { return m && g_play_id[0] && !strcmp(m->id, g_play_id); }
+
+float play_progress() {
+  if (!g_play_id[0]) return 0;
+  float p = (millis() - g_play_start) / (float)g_play_dur;
+  return p > 1 ? 1 : p;
+}
+
+void send_reply(const char* text) {
+  std::string id = new_id();
+  JsonDocument d;
+  d["id"] = id;
+  d["type"] = "text";
+  d["text"] = text;
+  d["ts"] = pet::now_ts();
+  d["show_at"] = 0;
+  std::string s;
+  serializeJson(d, s);
+  net::post(T_INBOX_FROM, s);
+  add_sent(id.c_str(), store::T_TEXT, text, 0);
+  pet::event(core::EV_REPLY_SENT, id.c_str(), text);
+  pet::interacted();
+  ui::toast("已发送", 2000);
+}
+
+bool rec_start() {
+  if (g_sending || g_rec_on || !g_rec) {
+    if (g_sending) ui::toast("上一条还在发送", 2000);
+    return false;
+  }
+  stop_play();
+  g_rec_n = 0;
+  g_rec_on = true;
+  g_rec_start = millis();
+  audio::start_record_stream(VOICE_REC_SR);
+  return true;
+}
+
+void rec_finish() {
+  if (!g_rec_on) return;
+  g_rec_on = false;
+  audio::stop_record_stream();
+  uint32_t n = g_rec_n.load();
+  if (n * 1000ULL / VOICE_REC_SR < VOICE_MIN_MS) { ui::toast("太短了，已取消", 2000); return; }
+  std::string id = new_id();
+  strncpy(g_send_id, id.c_str(), sizeof g_send_id - 1);
+  g_send_id[sizeof g_send_id - 1] = 0;
+  g_send_n = n;
+  g_send_total = (n + 1023) / 1024;
+  g_send_seq = 0;
+  g_sending = true;
+  uint32_t dur = n * 1000ULL / VOICE_REC_SR;
+  JsonDocument d;
+  d["id"] = id;
+  d["type"] = "voice";
+  d["dur_ms"] = dur;
+  d["sr"] = VOICE_REC_SR;
+  d["chunks"] = g_send_total;
+  d["ts"] = pet::now_ts();
+  d["show_at"] = 0;
+  std::string s;
+  serializeJson(d, s);
+  net::post(T_INBOX_FROM, s);
+  add_sent(g_send_id, store::T_VOICE, "", dur);
+  pet::event(core::EV_VOICE_SENT, g_send_id, "", dur);
+  pet::voice_sent();
+  ui::toast("已发送", 2000);
+}
+
+bool recording() { return g_rec_on; }
+uint32_t rec_ms() { return g_rec_on ? millis() - g_rec_start : 0; }
+bool sending() { return g_sending; }
+
+}  // namespace inbox

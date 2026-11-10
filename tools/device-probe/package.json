@@ -1,0 +1,16 @@
+{
+  "name": "device-probe",
+  "version": "1.0.0",
+  "private": true,
+  "description": "End-to-end MQTT probe for the M5StickS3 companion firmware (docs/07-companion-protocol.md)",
+  "scripts": {
+    "probe": "node probe.js",
+    "probe:bench": "node probe.js --bridge --local"
+  },
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "aedes": "^0.51.3",
+    "mqtt": "^5.16.1"
+  }
+}

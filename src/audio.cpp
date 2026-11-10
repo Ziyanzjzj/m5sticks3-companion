@@ -84,6 +84,11 @@ uint8_t                g_rec_idx = 0;
 
 TaskHandle_t           g_audio_task = nullptr;
 
+// Playback buffers handed to the speaker but possibly still referenced.
+constexpr int          kInflight = 4;
+int16_t*               g_inflight[kInflight];
+int                    g_nin = 0;
+
 // --- helpers ---
 
 uint8_t clamped_volume(uint8_t v) {
@@ -140,6 +145,10 @@ void audio_task(void*) {
     Mode m = g_mode.load();
 
     if (m == MODE_RECORDING) {
+      if (g_nin) {   // speaker was ended under us by start_record_stream()
+        for (int i = 0; i < g_nin; i++) heap_caps_free(g_inflight[i]);
+        g_nin = 0;
+      }
       int16_t* dst = g_rec_buf[g_rec_idx];
       uint16_t sr  = g_record_sr.load();
       bool ok = M5.Mic.record(dst, CHUNK_SAMPLES, sr);
@@ -162,37 +171,48 @@ void audio_task(void*) {
     }
 
     if (m == MODE_PLAYING) {
+      // Gapless: keep up to 2 chunks queued in the speaker channel; a buffer
+      // is freed only once the channel no longer references it (+1 margin,
+      // see Speaker_Class.hpp note on release timing).
+      auto reap = [](bool all) {
+        size_t busy = all ? 0 : M5.Speaker.isPlaying(0);
+        while (g_nin > 0 && (all || g_nin > (int)busy + 1)) {
+          heap_caps_free(g_inflight[0]);
+          for (int i = 1; i < g_nin; i++) g_inflight[i - 1] = g_inflight[i];
+          g_nin--;
+        }
+      };
+      if (g_play_should_stop.load()) {
+        M5.Speaker.stop(0);
+        reap(true);
+        drain_play_queue();
+        xSemaphoreTake(g_mode_mux, portMAX_DELAY);
+        switch_to_idle_locked();
+        g_play_should_stop.store(false);
+        xSemaphoreGive(g_mode_mux);
+        continue;
+      }
       PlayChunk pc;
-      if (xQueueReceive(g_play_q, &pc, pdMS_TO_TICKS(50)) != pdTRUE) {
-        // No more chunks queued. Wait for current playback to drain, then
-        // go back to idle (we don't auto-resume mic; user starts it).
+      if (xQueueReceive(g_play_q, &pc, pdMS_TO_TICKS(20)) != pdTRUE) {
+        reap(false);
         if (!M5.Speaker.isPlaying()) {
+          reap(true);
           xSemaphoreTake(g_mode_mux, portMAX_DELAY);
-          // Re-check queue under lock to avoid race with enqueue_play().
-          if (uxQueueMessagesWaiting(g_play_q) == 0 &&
-              !M5.Speaker.isPlaying()) {
+          if (uxQueueMessagesWaiting(g_play_q) == 0 && !M5.Speaker.isPlaying()) {
             switch_to_idle_locked();
           }
           xSemaphoreGive(g_mode_mux);
         }
         continue;
       }
-      // Push the chunk and wait for it to finish before grabbing the next
-      // (Speaker.playRaw is non-blocking, but we serialise to keep memory
-      // ownership clear: we free pc.pcm after it has been consumed).
+      while (M5.Speaker.isPlaying(0) >= 2 && !g_play_should_stop.load()) {
+        vTaskDelay(pdMS_TO_TICKS(2));
+      }
+      reap(false);
+      if (g_nin >= kInflight) reap(true);   // should not happen; never leak
       M5.Speaker.playRaw(pc.pcm, pc.n_samples, pc.sample_rate,
-                         false /*stereo*/, 1 /*repeat*/, 0 /*channel*/);
-      while (M5.Speaker.isPlaying() && !g_play_should_stop.load()) {
-        vTaskDelay(pdMS_TO_TICKS(4));
-      }
-      heap_caps_free(pc.pcm);
-      if (g_play_should_stop.load()) {
-        drain_play_queue();
-        xSemaphoreTake(g_mode_mux, portMAX_DELAY);
-        switch_to_idle_locked();
-        g_play_should_stop.store(false);
-        xSemaphoreGive(g_mode_mux);
-      }
+                         false /*stereo*/, 1 /*repeat*/, 0 /*channel*/, false);
+      g_inflight[g_nin++] = pc.pcm;
       continue;
     }
 
@@ -255,9 +275,9 @@ void start_record_stream(uint16_t sample_rate) {
     return;                              // already recording at same rate
   }
   if (m == MODE_PLAYING) {
-    // Pre-empt playback.
-    g_play_should_stop.store(true);
+    // Pre-empt playback; the record branch frees in-flight buffers.
     drain_play_queue();
+    g_play_should_stop.store(false);
   }
   switch_to_record_locked(sample_rate);
   xSemaphoreGive(g_mode_mux);
@@ -299,6 +319,7 @@ bool enqueue_play(const int16_t* pcm, size_t n_samples, uint16_t sample_rate) {
   }
 
   if (m != MODE_PLAYING) {
+    g_play_should_stop.store(false);
     switch_to_play_locked();
   }
   xSemaphoreGive(g_mode_mux);
@@ -314,6 +335,17 @@ bool is_playing() {
   return g_mode.load() == MODE_PLAYING ||
          uxQueueMessagesWaiting(g_play_q) > 0;
 }
+
+void beep(uint16_t freq, uint32_t ms) {
+  xSemaphoreTake(g_mode_mux, portMAX_DELAY);
+  if (g_mode.load() != MODE_RECORDING) {
+    if (g_mode.load() != MODE_PLAYING) { g_play_should_stop.store(false); switch_to_play_locked(); }
+    M5.Speaker.tone(freq, ms, 1);
+  }
+  xSemaphoreGive(g_mode_mux);
+}
+
+uint8_t volume() { return g_user_volume.load(); }
 
 void set_volume(uint8_t v) {
   g_user_volume.store(v);

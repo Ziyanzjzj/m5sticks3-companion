@@ -22,6 +22,7 @@ Thumbs.db
 *.swo
 *~
 
-# Node (tools/e2e)
+# Node (tools/e2e, tools/device-probe)
 node_modules/
 tools/e2e/out/
+tools/device-probe/out/

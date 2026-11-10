@@ -1,48 +1,35 @@
-// Network layer: WiFi + MQTT + status reporting.
-// Owns reconnection backoff, topic prefix expansion and the periodic status
-// publish. Higher layers (main.cpp, buddy, audio) just call publish*() and
-// register handlers via on().
+// Network layer: WiFi + MQTT (TLS) + NTP + retained status heartbeat.
+// Contract §1: fixed clientId pet-<PET_ID>, cleanSession=false, QoS1 subs,
+// LWT online="0", retained status every 7 s.
+// All functions are main-loop only.
 #pragma once
 
 #include <stdint.h>
 #include <stddef.h>
 #include <functional>
+#include <string>
 
 namespace net {
 
-struct Status {
-  bool     wifi_connected;
-  bool     mqtt_connected;
-  int8_t   rssi;          // dBm; 0 if WiFi down
-  uint8_t  battery_pct;   // 0..100, from M5.Power.getBatteryLevel()
-  uint32_t uptime_sec;
-};
-
-// Set up WiFi + MQTT. Non-blocking: actual connection happens inside tick().
 void begin();
-
-// Drive the state machine. Call from loop() every iteration.
 void tick();
+bool connected();
+int  rssi();
 
-// Publish raw bytes to "pet/<PET_ID>/<topic_suffix>".
-// Returns true on success (MQTT was connected and PubSubClient accepted it).
-bool publish(const char* topic_suffix,
-             const uint8_t* data,
-             size_t len,
-             bool retain = false);
+// Publish immediately (binary). Returns false if not connected / failed.
+bool publish(const char* topic_suffix, const uint8_t* data, size_t len, bool retain = false);
 
-// Convenience wrapper for null-terminated JSON / text payloads.
-bool publish_json(const char* topic_suffix, const char* json);
+// Queue a text/JSON publish; drained in tick() once connected. Safe to call
+// from inside MQTT handlers (PubSubClient shares one buffer for rx and tx).
+void post(const char* topic_suffix, const std::string& payload, bool retain = false);
+bool outbox_empty();
 
-// Callback signature for incoming messages.
 using Handler = std::function<void(const uint8_t*, size_t)>;
-
-// Register a handler for "pet/<PET_ID>/<topic_suffix>".
-// Subscribing happens automatically the next time MQTT (re)connects.
-// Calling on() multiple times for the same suffix replaces the previous handler.
+// Register a handler for "pet/<PET_ID>/<suffix>" (QoS1, re-subscribed on reconnect).
 void on(const char* topic_suffix, Handler h);
 
-// Snapshot of current connectivity / health.
-Status status();
+// Status JSON producer; published retained every 7 s and on status_now().
+void status_builder(std::function<std::string()> fn);
+void status_now();
 
 }  // namespace net

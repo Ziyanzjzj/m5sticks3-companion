@@ -31,3 +31,8 @@
 2. 装好 `docs/02-dev-setup.md` 的开发环境，先把官方 M5Unified 的 Microphone/Speaker 示例烧上去跑通，确认硬件工作。
 3. 按 `docs/04-remote-comm.md` 选定通信方案（MQTT 是性价比最高的入门选择）。
 4. 从 `references/claude-desktop-buddy` 的状态机 + 表情系统改造起步，把通信层从 BLE-to-Mac 改成 MQTT/HTTP-to-Phone，并新增一个"狗"角色。
+
+## 异地陪伴版固件（v2）
+
+契约与固件实现说明（按键速查、测试方法）见 `docs/07-companion-protocol.md` §10。
+快速测试：`test/host/run.sh`（主机单测）；`cd tools/device-probe && npm install --no-bin-links && node probe.js`（真机端到端）。
