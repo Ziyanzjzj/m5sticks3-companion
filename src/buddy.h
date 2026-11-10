@@ -13,6 +13,7 @@ void begin();                              // create the 135x240 canvas
 void set_base(core::Anim a);               // presence / free-mode baseline
 void play(core::Anim a, uint32_t ms);      // temporary, then back to base
 bool playing_temp();
+void stop_temp();
 void set_override(int a);                  // -1 clears
 core::Anim current();
 void hearts(uint32_t ms);                  // floating hearts around the head

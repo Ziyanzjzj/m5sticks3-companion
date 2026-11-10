@@ -63,6 +63,7 @@ void on_presence(const uint8_t* p, size_t n) {
   if (core::presence_expired(g_pres, now_ts(), time_synced()))
     core::presence_set(g_pres, "free", nullptr, nullptr, now_ts(), 0);
   Serial.printf("[pet] presence %s %s\n", g_pres.sync ? "sync" : "free", g_pres.act);
+  buddy::stop_temp();   // drop free-mode fillers: sync mode follows presence only
   apply_base();
   net::status_now();
 }
@@ -78,6 +79,12 @@ void on_cmd(const uint8_t* p, size_t n) {
     for (int i = 0, n = d["n"] | 0; i < n && i < 100; i++) event(core::EV_POKE);
     return;
   }
+  if (!strcmp(c, "_btn")) {
+    const char* b = d["b"] | "A";
+    ui::test_press(*b == 'B' ? 1 : *b == 'P' ? 2 : 0, d["ms"] | 80, d["n"] | 1);
+    return;
+  }
+  if (!strcmp(c, "_shot")) { ui::screenshot(); return; }
 #endif
   if (!strcmp(c, "volume")) {
     int v = d["value"] | -1;

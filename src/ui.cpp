@@ -201,9 +201,36 @@ void on_b(core::BtnEv e) {
   }
 }
 
+#ifdef NET_SERIAL_BRIDGE
+// Bench build only: injected presses (cmd "_btn") go through the same FSMs.
+// A press starts when the loop first sees it, so main-loop stalls can't eat it.
+struct Fake { uint32_t start, dur, gap; bool started; };
+Fake g_fake[2][4];
+int g_nfake[2] = {0, 0};
+bool fake(int b, uint32_t now) {
+  while (g_nfake[b]) {
+    Fake& f = g_fake[b][0];
+    if (!f.started) { f.started = true; f.start = now; }
+    uint32_t e = now - f.start;
+    if (e < f.dur) return true;
+    if (e < f.dur + f.gap) return false;
+    for (int i = 1; i < g_nfake[b]; i++) g_fake[b][i - 1] = g_fake[b][i];
+    g_nfake[b]--;
+  }
+  return false;
+}
+#endif
+
+bool g_prev_a = false, g_prev_b = false;
 void tick_input(uint32_t now) {
   bool pa = M5.BtnA.isPressed(), pb = M5.BtnB.isPressed();
-  bool any = M5.BtnA.wasPressed() || M5.BtnB.wasPressed() || M5.BtnPWR.wasPressed();
+#ifdef NET_SERIAL_BRIDGE
+  pa |= fake(0, now);
+  pb |= fake(1, now);
+#endif
+  bool any = (pa && !g_prev_a) || (pb && !g_prev_b) || M5.BtnPWR.wasPressed();
+  g_prev_a = pa;
+  g_prev_b = pb;
   if (any) {
     bool was_dim = g_dim;
     if (pet::asleep()) { pet::wake_up(); was_dim = true; }
@@ -530,6 +557,22 @@ void toast(const char* t, uint32_t ms) {
   strncpy(g_toast, t, sizeof g_toast - 1);
   g_toast_until = millis() + ms;
 }
+
+#ifdef NET_SERIAL_BRIDGE
+void test_press(int b, uint32_t ms, int n) {
+  uint32_t now = millis();
+  if (b == 2) { wake(); return; }
+  (void)now;
+  if (n < 1) n = 1;
+  if (n > 4) n = 4;
+  for (int i = 0; i < n; i++) g_fake[b][i] = Fake{0, ms, 120, false};
+  g_nfake[b] = n;
+}
+
+void screenshot() {
+  net::publish("_shot", (const uint8_t*)C.getBuffer(), W * H * 2);
+}
+#endif
 
 const char* page_name() {
   static const char* const N[] = {"pet", "inbox", "status", "detail"};

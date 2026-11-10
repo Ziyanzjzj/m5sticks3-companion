@@ -129,7 +129,8 @@ void drainOutbox() {
 // tools/device-probe/bridge.js, which holds the real broker connection.
 // Frame: "\0PKT" | flags u8 (bit0 retain, dev->host only) | sfx_len u8 | sfx |
 //        len u16 LE | payload. Log text never contains NUL, so frames and
-//        Serial logs share the port. "_time" frames set the clock + keep alive.
+//        Serial logs share the port. "_time" frames set the clock + keep alive;
+//        "_hello" = bridge (re)connected to the broker (like an MQTT reconnect).
 uint8_t* g_rx = nullptr;
 size_t g_rx_n = 0;
 constexpr size_t kRxCap = 8192;
@@ -139,6 +140,7 @@ bool g_bridge_up = false, g_bridge_any = false;
 void bridgeDispatch(const char* sfx, const uint8_t* p, size_t n) {
   g_bridge_seen = millis();
   g_bridge_any = true;
+  if (!strcmp(sfx, "_hello")) { g_bridge_up = false; return; }   // new broker session: re-announce
   if (!strcmp(sfx, "_time")) {
     char b[16] = {0};
     memcpy(b, p, n < 15 ? n : 15);

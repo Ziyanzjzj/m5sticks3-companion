@@ -37,6 +37,7 @@ void begin() {
 void set_base(core::Anim a) { g_base = a; }
 void play(core::Anim a, uint32_t ms) { g_temp = a; g_temp_until = millis() + (ms ? ms : 1); }
 bool playing_temp() { return (int32_t)(g_temp_until - millis()) > 0; }
+void stop_temp() { g_temp_until = millis(); }
 void set_override(int a) { g_override = a; }
 void hearts(uint32_t ms) { g_hearts_start = millis(); g_hearts_until = g_hearts_start + ms; }
 
