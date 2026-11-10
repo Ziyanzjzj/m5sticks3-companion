@@ -14,7 +14,7 @@ import { MockDevice } from './mock-device.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(HERE, '../../web');
-const SHOTS = path.join(HERE, 'screenshots');
+const SHOTS = path.join(HERE, 'out/screenshots'); // run output (gitignored); curated copies live in screenshots/
 const CHROME = process.env.CHROME || '/usr/bin/google-chrome';
 const PET = 'e2e01';
 const MQTT_CDN = 'https://unpkg.com/mqtt@5.15.2/dist/mqtt.min.js';
@@ -59,7 +59,16 @@ function startStatic() {
     res.writeHead(200, { 'content-type': types[path.extname(f)] || 'application/octet-stream', 'cache-control': 'no-store' });
     fs.createReadStream(f).pipe(res);
   });
-  return new Promise((r) => srv.listen(0, () => r({ srv, port: srv.address().port })));
+  const sockets = new Set();
+  srv.on('connection', (c) => { sockets.add(c); c.on('close', () => sockets.delete(c)); });
+  return new Promise((r) => srv.listen(0, () => {
+    const port = srv.address().port;
+    r({
+      srv, port,
+      down: () => { const p = new Promise((ok) => srv.close(ok)); sockets.forEach((c) => c.destroy()); return p; },
+      up: () => new Promise((ok) => srv.listen(port, ok)),
+    });
+  }));
 }
 
 async function waitFor(fn, ms = 8000, what = 'condition') {
@@ -280,6 +289,18 @@ await check('device voice 16 kHz shuffled chunks → assembled → play sends pl
   return `${v.total} chunks, ${m.n} samples`;
 });
 
+await check('late duplicate (silent) chunks for a complete device voice are ignored', async () => {
+  const v = dev.sendVoice(1200);
+  await page.waitForSelector(`.msg.in.voice[data-id="${v.id}"]`, { timeout: 5000 });
+  const peak = () => page.evaluate((id) => Math.max(...new Int16Array(window.__companion.S.msgs.get(id).pcm).map(Math.abs)), v.id);
+  const before = await peak();
+  dev.sendVoice(1200, { id: v.id, silent: true });
+  await sleep(1000);
+  const after = await peak();
+  assert(before > 1000 && after === before, `peak ${before} -> ${after}`);
+  return `peak ${after} kept`;
+});
+
 await check('device voice chunks-first with a missing chunk → partial after 10 s timeout', async () => {
   const v = dev.sendVoice(1600, { order: 'chunks-first', drop: [1] });
   await sleep(1500);
@@ -399,6 +420,37 @@ await check('weekly report counts per type + daily bars', async () => {
 });
 await shot('06-log-report');
 
+await check('XSS: hostile event type / reply text / stats are escaped', async () => {
+  dev.fire('x"><img src=x onerror=window.__xss=1>');
+  dev.fire('reply_sent', { id: 'd_x', text: '<img src=x onerror=window.__xss=2>' });
+  dev.stats.food = '<img src=x onerror=window.__xss=3>';
+  dev.pubStatus();
+  await waitFor(async () => (await page.evaluate(() => window.__companion.S.lastSeq)) === dev.seq, 5000, 'events stored');
+  await tab('log'); await page.click('.seg-btn[data-seg="timeline"]');
+  await sleep(300);
+  const r = await page.evaluate(() => ({
+    xss: window.__xss, imgs: document.querySelectorAll('#timeline img, #dev-stats img, #report-types img').length,
+    food: document.querySelector('#dev-stats .bar-row b').textContent,
+    types: [...window.__companion.S.events.values()].filter((e) => e.type === 'unknown').length,
+  }));
+  assert(r.xss === undefined && r.imgs === 0, JSON.stringify(r));
+  assert(r.food === '--' && r.types === 1, JSON.stringify(r));
+  dev.stats.food = 33; dev.pubStatus();
+  return 'no script ran, no <img> injected; bad type stored as "unknown"';
+});
+
+await check('log backfill: a lost middle batch is re-requested (no hole)', async () => {
+  const reqs = dev.logReqs.length;
+  for (let i = 0; i < 50; i++) dev.fire('pat', {}, { silent: true });
+  dev.dropLogBatches = new Set([1]);
+  dev.fire('wake'); // realtime, gap -> log/req -> batches 0,(1 lost),2
+  await waitFor(async () => (await page.evaluate(() => window.__companion.S.lastSeq)) === dev.seq, 8000, 'caught up');
+  const n = await page.evaluate(() => window.__companion.S.events.size);
+  assert(n === dev.ring.length, `events ${n} vs ring ${dev.ring.length}`);
+  assert(dev.logReqs.length - reqs >= 2, 'expected a re-request, got ' + (dev.logReqs.length - reqs));
+  return `${dev.logReqs.length - reqs} log/req, ${n} events, since_seq ${dev.logReqs.slice(reqs).map((q) => q.since_seq).join(' → ')}`;
+});
+
 await check('想你 alert: banner + vibrate → 我也想你 sends miss_back', async () => {
   await tab('chat');
   dev.fire('miss_you');
@@ -467,6 +519,39 @@ await check('offline outbox: queued while broker down, survives reload, flushed 
   const left = await page.evaluate(async () => (await new Promise((r) => { const q = indexedDB.open('companion-e2e01'); q.onsuccess = () => { const c = q.result.transaction('outbox').objectStore('outbox').count(); c.onsuccess = () => r(c.result); }; })));
   assert(left === 0, 'outbox not empty: ' + left);
   return id;
+});
+
+await check('device seq reset (log wiped) → phone clears and backfills', async () => {
+  dev.ring = []; dev.seq = 3;
+  dev.event('boot', { fw: '2.0.0-mock' }); dev.event('pat'); dev.event('pat');
+  dev.pubStatus(); // last_event_seq 6 < phone lastSeq
+  await waitFor(async () => {
+    const r = await page.evaluate(() => [window.__companion.S.lastSeq, window.__companion.S.events.size]);
+    return r[0] === 6 && r[1] === 3;
+  }, 8000, 'lastSeq 6 with 3 events');
+  return 'lastSeq 6, 3 events';
+});
+
+await check('service worker serves the shell offline (incl. URL with query)', async () => {
+  const pg = await browser.newPage();
+  await pg.setViewport({ width: 390, height: 844 });
+  await pg.goto(BASE);
+  await pg.evaluate(() => navigator.serviceWorker.ready);
+  await pg.reload(); // now controlled -> shell cached by the fetch handler too
+  await pg.waitForFunction(() => !!navigator.serviceWorker.controller, { timeout: 5000 });
+  await web.down();
+  try {
+    await pg.goto(BASE + '?tab=device'); // query must not miss the cache (?act= links work the same way)
+    assert(await pg.$('#chat-list'), 'shell not served from cache');
+    const css = await pg.evaluate(() => getComputedStyle(document.body).display);
+    assert(css === 'flex', 'style.css not served from cache');
+    const missing = await pg.evaluate(async () => (await fetch('/nope.js').catch(() => null))?.status);
+    assert(missing === 503, 'uncached file should give 503, got ' + missing);
+  } finally {
+    await web.up();
+    await pg.close();
+  }
+  return 'index.html?tab=… + style.css from cache, uncached → 503';
 });
 
 await check('device offline via LWT online=0 → indicator 离线', async () => {

@@ -29,6 +29,7 @@ async function run(store, mode, fn) {
     const r = fn(tx.objectStore(store));
     tx.oncomplete = () => resolve(r && 'result' in r ? r.result : undefined);
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error); // e.g. QuotaExceededError
   });
 }
 
@@ -37,6 +38,7 @@ export const put = (s, v, k) => run(s, 'readwrite', (os) => os.put(v, k));
 export const del = (s, k) => run(s, 'readwrite', (os) => os.delete(k));
 export const all = (s) => run(s, 'readonly', (os) => os.getAll());
 export const count = (s) => run(s, 'readonly', (os) => os.count());
+export const clear = (s) => run(s, 'readwrite', (os) => os.clear());
 
 // [[key, value], …] in key order
 export async function entries(s) {
@@ -73,5 +75,6 @@ export async function trim(s, max) {
       c.continue();
     };
     tx.oncomplete = resolve;
+    tx.onabort = tx.onerror = resolve; // best effort
   });
 }

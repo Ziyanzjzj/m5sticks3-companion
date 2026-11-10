@@ -169,6 +169,7 @@ export class MockDevice extends EventEmitter {
     if (!evs.length) { this.pub('log', { events: [], upto: this.seq, more: false }); return; }
     for (let i = 0; i < evs.length; i += 20) {
       const batch = evs.slice(i, i + 20);
+      if (this.dropLogBatches?.delete(i / 20)) continue; // test hook: lose this QoS0 batch once
       this.pub('log', { events: batch, upto: batch[batch.length - 1].seq, more: i + 20 < evs.length });
     }
   }
@@ -181,11 +182,11 @@ export class MockDevice extends EventEmitter {
   }
 
   // 16 kHz device voice. order: 'meta-first' | 'chunks-first' | 'shuffled'. drop: seqs to omit.
-  sendVoice(durMs = 1500, { order = 'meta-first', drop = [] } = {}) {
-    const id = makeId();
+  // id/silent: re-send an existing id as all-zero audio (late duplicate)
+  sendVoice(durMs = 1500, { order = 'meta-first', drop = [], id = makeId(), silent = false } = {}) {
     const sr = 16000, n = Math.round((durMs * sr) / 1000);
     const pcm = new Int16Array(n);
-    for (let i = 0; i < n; i++) pcm[i] = Math.round(8000 * Math.sin((2 * Math.PI * 440 * i) / sr));
+    for (let i = 0; i < n && !silent; i++) pcm[i] = Math.round(8000 * Math.sin((2 * Math.PI * 440 * i) / sr));
     const total = Math.ceil(n / 1024);
     let frames = [];
     for (let s = 0; s < total; s++) if (!drop.includes(s)) frames.push(encodeWuf2(id, s, total, sr, pcm.subarray(s * 1024, (s + 1) * 1024)));
@@ -194,7 +195,7 @@ export class MockDevice extends EventEmitter {
     if (order !== 'chunks-first') this.pub('inbox/from-pet', meta);
     frames.forEach((f) => this.pub('voice/from-pet', f));
     if (order === 'chunks-first') this.pub('inbox/from-pet', meta);
-    this.fire('voice_sent', { id, dur_ms: durMs });
+    if (!silent) this.fire('voice_sent', { id, dur_ms: durMs });
     return { id, total, samples: n };
   }
 

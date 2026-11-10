@@ -34,7 +34,7 @@ export class AudioEngine {
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
     }
-    const rec = { parts: [], source: this.ctx.createMediaStreamSource(this.stream), node: null, t0: performance.now() };
+    const rec = { parts: [], source: this.ctx.createMediaStreamSource(this.stream), node: null, sink: null };
     const push = (f32) => {
       rec.parts.push(f32);
       let p = 0;
@@ -44,6 +44,7 @@ export class AudioEngine {
     const sink = this.ctx.createGain();
     sink.gain.value = 0;
     sink.connect(this.ctx.destination);
+    rec.sink = sink;
     try {
       await this.ctx.audioWorklet.addModule(workletUrl());
       rec.node = new AudioWorkletNode(this.ctx, 'clip-capture');
@@ -62,7 +63,10 @@ export class AudioEngine {
     const rec = this._rec;
     if (!rec) return null;
     this._rec = null;
-    try { rec.source.disconnect(); rec.node.disconnect(); } catch {}
+    for (const n of [rec.source, rec.node, rec.sink]) { try { n.disconnect(); } catch {} }
+    // release the mic so the browser's recording indicator goes away; re-acquired next time
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = null;
     const len = rec.parts.reduce((a, p) => a + p.length, 0);
     const flat = new Float32Array(len);
     let off = 0;

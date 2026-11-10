@@ -159,7 +159,22 @@ function onStatus(d, retained) {
   S.lastHb = retained ? (d.ts ? Math.min(Date.now(), d.ts * 1000) : 0) : Date.now();
   renderOnline();
   renderDevice();
-  if (typeof d.last_event_seq === 'number' && d.last_event_seq > S.lastSeq) requestLog();
+  if (!Number.isInteger(d.last_event_seq)) return;
+  if (d.last_event_seq < S.lastSeq) resetEvents(); // device log was wiped / seq restarted
+  else if (d.last_event_seq > S.lastSeq) requestLog();
+}
+
+async function resetEvents() {
+  S.events.clear();
+  S.lastSeq = 0;
+  S.missAck = 0;
+  await db.clear('events');
+  await db.put('kv', 0, 'lastSeq');
+  await db.put('kv', 0, 'missAck');
+  clearTimeout(logStall);
+  logStall = 0;
+  renderLog();
+  requestLog();
 }
 
 // ================= chat =================
@@ -189,6 +204,7 @@ function onInbox(m) {
     saveMsg({ id: m.id, dir: 'in', type: 'text', text: String(m.text || '').slice(0, 200), ts: m.ts || nowSec(), unread: true });
     notifyIncoming();
   } else if (m.type === 'voice') {
+    if (voiceDone(m.id)) return;
     asmPiece(m.id).meta = m;
     asmCheck(m.id);
   }
@@ -196,6 +212,9 @@ function onInbox(m) {
 
 // --- device voice assembly (§3.2: any order, 10 s timeout, missing chunks = silence) ---
 const asm = new Map();
+// a clip already stored complete is final: late duplicates must not overwrite it
+const voiceDone = (id) => { const m = S.msgs.get(id); return !!(m && m.type === 'voice' && !m.partial); };
+
 function asmPiece(id) {
   let a = asm.get(id);
   if (!a) { a = { meta: null, chunks: new Map(), total: 0, sr: 0, recv: nowSec(), timer: 0, done: false }; asm.set(id, a); }
@@ -206,7 +225,7 @@ function asmPiece(id) {
 
 function onVoiceChunk(buf) {
   const f = decodeWuf2(buf);
-  if (!f || !f.id || f.bits !== 16 || f.ch !== 1) return;
+  if (!f || !f.id || f.bits !== 16 || f.ch !== 1 || voiceDone(f.id)) return;
   const a = asmPiece(f.id);
   a.chunks.set(f.seq, f.pcm);
   a.total = Math.max(a.total, f.total);
@@ -224,6 +243,7 @@ async function asmFinish(id) {
   const a = asm.get(id);
   if (!a) return;
   clearTimeout(a.timer);
+  if (voiceDone(id)) { asm.delete(id); return; }
   const total = a.meta?.chunks || a.total;
   const sr = a.meta?.sr || a.sr || 16000;
   if (!total) { asm.delete(id); return; }
@@ -515,8 +535,10 @@ function renderDevice() {
   $('dev-unread').textContent = d.unread ?? '--';
   const st = d.stats || {};
   $('dev-stats').innerHTML = STAT_CN.map(([k, cn, em]) => {
-    const v = Math.max(0, Math.min(100, st[k] ?? 0));
-    return `<div class="bar-row"><span>${em} ${cn}</span><div class="bar"><i class="bar-${k}" style="width:${v}%"></i></div><b>${st[k] ?? '--'}</b></div>`;
+    const n = Number(st[k]);
+    const ok = Number.isFinite(n);
+    const v = ok ? Math.max(0, Math.min(100, Math.round(n))) : 0;
+    return `<div class="bar-row"><span>${em} ${cn}</span><div class="bar"><i class="bar-${k}" style="width:${v}%"></i></div><b>${ok ? v : '--'}</b></div>`;
   }).join('');
   const up = d.uptime ? `${Math.floor(d.uptime / 3600)} 小时 ${Math.floor((d.uptime % 3600) / 60)} 分` : '--';
   $('dev-meta').textContent = `固件 ${d.fw || '?'} · 已运行 ${up} · ${d.time_synced ? '已校时' : '未校时'}`;
@@ -547,8 +569,10 @@ $('dev-vol').addEventListener('change', (e) => sendCmd({ cmd: 'volume', value: +
 
 // ================= events / log =================
 let logStall = 0;
+let logFirst = false, logRetries = 0;
 function requestLog() {
   if (!mqtt.connected || logStall) return;
+  logFirst = true; // the first batch of a response may start past lastSeq+1 (ring-buffer eviction)
   mqtt.publish('log/req', { since_seq: S.lastSeq }).catch(() => {});
   $('log-sync').textContent = '同步中…';
   logStall = setTimeout(() => { logStall = 0; }, 5000);
@@ -558,8 +582,11 @@ $('btn-log-sync').addEventListener('click', () => { clearTimeout(logStall); logS
 async function storeEvents(list) {
   const fresh = [];
   for (const e of list) {
-    if (!e || typeof e.seq !== 'number' || S.events.has(e.seq)) continue;
-    const ev = { seq: e.seq, ts: e.ts || nowSec(), type: String(e.type), data: e.data || {} };
+    // untrusted payload: integer seq; a malformed type is replaced (not the whole event dropped)
+    // so the seq still counts for log contiguity
+    if (!e || !Number.isInteger(e.seq) || S.events.has(e.seq)) continue;
+    const type = typeof e.type === 'string' && /^[a-z_]{1,24}$/.test(e.type) ? e.type : 'unknown';
+    const ev = { seq: e.seq, ts: Number(e.ts) || nowSec(), type, data: e.data && typeof e.data === 'object' ? e.data : {} };
     S.events.set(ev.seq, ev);
     fresh.push(ev);
   }
@@ -579,24 +606,42 @@ async function setLastSeq(n) {
   await db.put('kv', n, 'lastSeq');
 }
 
+// lastSeq = highest seq up to which we hold every event, so log/req never skips a hole.
+async function advanceSeq() {
+  let n = S.lastSeq;
+  while (S.events.has(n + 1)) n++;
+  await setLastSeq(n);
+}
+const maxSeq = () => { let m = 0; for (const k of S.events.keys()) if (k > m) m = k; return m; };
+
 async function onEvent(e) {
-  if (!e || typeof e.seq !== 'number') return;
+  if (!e || !Number.isInteger(e.seq)) return;
   const fresh = await storeEvents([e]);
-  if (e.seq === S.lastSeq + 1) await setLastSeq(e.seq);
-  else if (e.seq > S.lastSeq) requestLog(); // gap: backfill (QoS0 uplink may drop)
+  await advanceSeq();
+  if (e.seq > S.lastSeq) requestLog(); // gap: backfill (QoS0 uplink may drop)
   afterEvents(fresh);
 }
 
 async function onLog(r) {
   if (!r || !Array.isArray(r.events)) return;
   const fresh = await storeEvents(r.events);
-  const top = Math.max(r.upto || 0, ...r.events.map((e) => e.seq || 0));
-  await setLastSeq(top);
+  const seqs = r.events.map((e) => e.seq).filter(Number.isInteger);
+  if (logFirst) {
+    // older events fell out of the device's ring: accept the jump once, at the start of a response
+    const first = seqs.length ? Math.min(...seqs) : (Number(r.upto) || 0) + 1;
+    if (first > S.lastSeq + 1) await setLastSeq(first - 1);
+    logFirst = false;
+  }
+  const before = S.lastSeq;
+  await advanceSeq();
+  if (S.lastSeq > before) logRetries = 0;
   clearTimeout(logStall);
   logStall = 0;
   if (r.more) {
     // device streams the next batch by itself; if it stalls, ask again from where we are
     logStall = setTimeout(() => { logStall = 0; requestLog(); }, 2000);
+  } else if (maxSeq() > S.lastSeq && logRetries++ < 3) {
+    requestLog(); // a middle batch was lost (QoS0): fetch the hole again
   } else {
     S.logSyncAt = nowSec();
   }
@@ -630,7 +675,7 @@ function renderLog() {
     const day = dayLabel(g.last.ts);
     if (day !== lastDay) { html += `<li class="day">${day}</li>`; lastDay = day; }
     const info = eventInfo(g.last.type);
-    html += `<li class="ev ev-${g.last.type}"><time>${fmtHM(g.last.ts)}</time><span class="ev-emo">${info.emoji}</span>` +
+    html += `<li class="ev ev-${esc(g.last.type)}"><time>${fmtHM(g.last.ts)}</time><span class="ev-emo">${info.emoji}</span>` +
       `<span class="ev-text">${esc(info.text(S.who, g.last.data))}${g.count > 1 ? ` <b class="x">×${g.count}</b>` : ''}</span></li>`;
   }
   $('timeline').innerHTML = html || '<li class="empty">还没有互动记录<br><small>她摸摸小分身、喂它吃饭，这里都会记下来</small></li>';
@@ -650,7 +695,7 @@ function renderReport() {
   const tmax = Math.max(1, ...types.map((t) => t[1]));
   $('report-types').innerHTML = types.map(([t, n]) => {
     const info = eventInfo(t);
-    return `<li data-type="${t}"><span>${info.emoji} ${info.name}</span><div class="bar"><i style="width:${(n / tmax) * 100}%"></i></div><b>${n}</b></li>`;
+    return `<li data-type="${esc(t)}"><span>${info.emoji} ${esc(info.name)}</span><div class="bar"><i style="width:${(n / tmax) * 100}%"></i></div><b>${n}</b></li>`;
   }).join('') || '<li class="empty">最近 7 天还没有记录</li>';
 }
 

@@ -117,8 +117,9 @@ export const EVENT_INFO = {
   sleep:      { emoji: '😴', name: '哄睡',   text: (w) => `${w}把你扣下睡觉了` },
   wake:       { emoji: '🌤', name: '叫醒',   text: (w) => `${w}把你叫醒了` },
   boot:       { emoji: '🔌', name: '开机',   text: () => '设备开机了' },
+  unknown:    { emoji: '•',  name: '其他',   text: () => '一次未知的互动' },
 };
-export const eventInfo = (t) => EVENT_INFO[t] || { emoji: '•', name: t, text: () => t };
+export const eventInfo = (t) => EVENT_INFO[t] || { emoji: '•', name: String(t), text: () => String(t) };
 
 const MERGE_GAP_S = 30 * 60;
 // Merge consecutive same-kind events (seq order). Returns newest-first groups.
@@ -156,7 +157,7 @@ export function weekly(events, now = new Date()) {
   for (const e of events) {
     if (e.type === 'boot') continue;
     const t = new Date(e.ts * 1000);
-    const idx = Math.floor((new Date(t).setHours(0, 0, 0, 0) - start) / 86400000);
+    const idx = Math.round((new Date(t).setHours(0, 0, 0, 0) - start) / 86400000); // round: DST days are 23/25 h
     if (idx < 0 || idx > 6) continue;
     days[idx].count++;
     byType[e.type] = (byType[e.type] || 0) + 1;

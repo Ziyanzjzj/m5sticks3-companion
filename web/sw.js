@@ -1,6 +1,6 @@
 // sw.js — app shell cache. Network-first for our files (updates show up on next load),
 // cache-first for the pinned (immutable) mqtt.js CDN build. Bump CACHE when the shell list changes.
-const CACHE = 'companion-shell-v2';
+const CACHE = 'companion-shell-v3';
 const MQTT_CDN = 'https://unpkg.com/mqtt@5.15.2/dist/mqtt.min.js';
 const ANIMS = ['idle', 'walk', 'happy', 'sad', 'sleep', 'angry', 'eat', 'wag', 'sit', 'headphone', 'coding', 'pet'];
 const SHELL = [
@@ -28,9 +28,17 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(caches.match(req).then((hit) => hit || fetch(req)));
     return;
   }
-  if (new URL(req.url).origin !== self.location.origin) return;
-  e.respondWith(fetch(req).then((res) => {
-    if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  // navigations like index.html?act=eat share one cache entry (no query in the key)
+  const key = req.mode === 'navigate' ? new Request(url.origin + url.pathname) : req;
+  // revalidate with the server (bypass HTTP cache); a navigate-mode Request can't take an init, so refetch by URL
+  const net = req.mode === 'navigate' ? fetch(url.href, { cache: 'no-cache', credentials: 'same-origin' }) : fetch(req, { cache: 'no-cache' });
+  e.respondWith(net.then((res) => {
+    if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(key, copy)); }
     return res;
-  }).catch(() => caches.match(req, { ignoreSearch: true })));
+  }).catch(async () =>
+    (await caches.match(key, { ignoreSearch: true })) ||
+    (req.mode === 'navigate' && (await caches.match('./index.html'))) ||
+    new Response('离线且没有缓存', { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8' } })));
 });
