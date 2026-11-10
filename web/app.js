@@ -1,351 +1,778 @@
-// app.js — main controller
-import { WuffMqtt } from './mqtt-client.js';
+// app.js — phone side of docs/07-companion-protocol.md
+import { CompanionMqtt, json, text } from './mqtt-client.js';
 import { AudioEngine } from './audio-engine.js';
+import * as db from './db.js';
+import {
+  ACTS, actInfo, presenceFor, makeId, nowSec, chunkVoice, decodeWuf2, assembleVoice,
+  VOICE_SR_OUT, VOICE_MAX_MS, ASSEMBLY_TIMEOUT_MS,
+  eventInfo, groupEvents, weekly, weeklySummary, fmtSchedule, fmtHM, fmtAgo, fmtRemain, pad2,
+} from './protocol.js';
 
-const STORE_KEY = 'wuffpet.config.v1';
-
-// ---- state model for emoji & label ----
-const STATE_MAP = {
-  idle:       { emoji: '🐶', cn: '发呆中…' },
-  sleep:      { emoji: '😴', cn: '睡着了' },
-  attention:  { emoji: '👀', cn: '抬头看你' },
-  celebrate:  { emoji: '🎉', cn: '在庆祝!' },
-  heart:      { emoji: '😍', cn: '想你了' },
-  dizzy:      { emoji: '🥴', cn: '头晕晕' },
-  busy:       { emoji: '🐕', cn: '正在忙…' },
-};
+const CFG_KEY = 'companion.config.v2';
+const ONLINE_WINDOW_MS = 30000;   // §5
+const MAX_EVENTS = 3000;
+const MAX_MSGS = 1000;
+const RANK = { queued: 0, sending: 1, delivered: 2, read: 3, played: 3 };
+const STATUS_CN = { queued: '等待网络', sending: '发送中', delivered: '已送达', read: '已读', played: '已听' };
 
 const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-const mqtt = new WuffMqtt();
+const mqtt = new CompanionMqtt();
 const audio = new AudioEngine();
-
-const ui = {
-  pageConfig: $('page-config'),
-  pageMain: $('page-main'),
-  formConfig: $('form-config'),
-  cfgBroker: $('cfg-broker'),
-  cfgUsername: $('cfg-username'),
-  cfgPassword: $('cfg-password'),
-  cfgPetId: $('cfg-petid'),
-  btnConfigCancel: $('btn-config-cancel'),
-  btnSettings: $('btn-settings'),
-
-  connDot: $('conn-dot'),
-  connText: $('conn-text'),
-  battery: $('battery'),
-  rssi: $('rssi'),
-  heartbeat: $('heartbeat'),
-  offlineBanner: $('offline-banner'),
-
-  dogEmoji: $('dog-emoji'),
-  dogState: $('dog-state'),
-  dogStateCn: $('dog-state-cn'),
-
-  btnPtt: $('btn-ptt'),
-  meterMic: $('meter-mic'),
-  meterSpk: $('meter-spk'),
-  voiceHint: $('voice-hint'),
-
-  formMsg: $('form-msg'),
-  msgInput: $('msg-input'),
-  cmdBtns: document.querySelectorAll('.cmd-btn'),
-  msgList: $('msg-list'),
+const S = {
+  cfg: null, who: '她', tab: 'chat',
+  conn: 'disconnected', online: null, lastHb: 0, status: null, presence: null,
+  msgs: new Map(), events: new Map(), lastSeq: 0, missAck: 0,
+  durSel: undefined, schedAt: 0, logSyncAt: 0,
 };
 
-let petOnline = false;
-let lastHeartbeatTs = 0;
-let audioUnlocked = false;
-const msgHistory = []; // {text, ts}
+// ================= config =================
+function loadCfg() { try { return JSON.parse(localStorage.getItem(CFG_KEY)); } catch { return null; } }
 
-// ============ config persistence ============
-function loadConfig() {
-  try {
-    const raw = localStorage.getItem(STORE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw);
-  } catch { return null; }
+function openConfig(note) {
+  const c = S.cfg || {};
+  $('cfg-broker').value = c.broker || '';
+  $('cfg-user').value = c.username || '';
+  $('cfg-pass').value = c.password || '';
+  $('cfg-pet').value = c.petId || 'puppy01';
+  $('cfg-who').value = c.who || '她';
+  $('config-note').hidden = !note;
+  $('config-note').textContent = note || '';
+  $('cfg-cancel').hidden = !S.cfg;
+  $('config').showModal();
 }
 
-function saveConfig(cfg) {
-  localStorage.setItem(STORE_KEY, JSON.stringify(cfg));
+$('config-form').addEventListener('submit', (e) => {
+  const broker = $('cfg-broker').value.trim();
+  if (!/^wss?:\/\//.test(broker)) { e.preventDefault(); toast('Broker 要以 ws:// 或 wss:// 开头'); return; }
+  localStorage.setItem(CFG_KEY, JSON.stringify({
+    broker, username: $('cfg-user').value, password: $('cfg-pass').value,
+    petId: $('cfg-pet').value.trim() || 'puppy01', who: $('cfg-who').value,
+  }));
+  location.reload(); // keeps ?act=… so quick-sync continues after first-time setup
+});
+$('cfg-cancel').addEventListener('click', () => $('config').close());
+$('btn-settings').addEventListener('click', () => openConfig());
+
+// ================= tabs =================
+function showTab(tab) {
+  S.tab = tab;
+  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  document.querySelectorAll('.page').forEach((p) => { p.hidden = p.dataset.page !== tab; });
+  document.body.dataset.tab = tab;
+  if (tab === 'chat') { markTextsRead(); scrollChat(); }
+  if (tab === 'log') { $('badge-log').hidden = true; renderLog(); }
+}
+document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
+
+let toastTimer;
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 2200);
 }
 
-function showConfig(prefill) {
-  if (prefill) {
-    ui.cfgBroker.value = prefill.broker || '';
-    ui.cfgUsername.value = prefill.username || '';
-    ui.cfgPassword.value = prefill.password || '';
-    ui.cfgPetId.value = prefill.petId || 'puppy01';
+function setAv(el, anim) {
+  el.className = el.className.replace(/\bav-(?!mini|big)[a-z]+/g, '').trim() + ' av-' + (anim || 'idle');
+}
+
+// ================= outbox (persisted, flushed on connect) =================
+const waiters = new Map(); // outbox key -> resolve
+let flushing = false, flushAgain = false;
+
+async function enqueue(items) {
+  const keys = [];
+  for (const it of items) keys.push(await db.put('outbox', it));
+  flush();
+  return Promise.all(keys.map((k) => new Promise((r) => waiters.set(k, r))));
+}
+
+async function flush() {
+  if (flushing) { flushAgain = true; return; }
+  if (!mqtt.connected) return;
+  flushing = true;
+  do {
+    flushAgain = false;
+    const list = await db.entries('outbox');
+    // Pipelined QoS1 publishes; mqtt.js keeps order. Failed ones stay for the next connect.
+    await Promise.allSettled(list.map(([k, it]) => mqtt.publish(it.suffix, it.payload, { retain: !!it.retain }).then(async () => {
+      await db.del('outbox', k);
+      if (it.metaOf) setMsgStatus(it.metaOf, 'sending');
+      const w = waiters.get(k);
+      if (w) { waiters.delete(k); w(); }
+    })));
+  } while (flushAgain && mqtt.connected);
+  flushing = false;
+  refreshQueuedLabels();
+}
+
+// ================= connection & online =================
+mqtt.addEventListener('conn', (e) => {
+  S.conn = e.detail;
+  document.body.dataset.conn = S.conn;
+  const dot = $('conn-dot');
+  dot.className = 'conn-dot ' + S.conn;
+  dot.title = { connecting: '连接中…', connected: '已连接服务器', disconnected: '未连接', error: '连接出错' }[S.conn];
+  if (S.conn === 'connected') { flush(); requestLog(); }
+  refreshQueuedLabels();
+  renderOnline();
+});
+
+const isOnline = () => S.online === '1' && Date.now() - S.lastHb < ONLINE_WINDOW_MS && S.conn === 'connected';
+
+function renderOnline() {
+  const on = isOnline();
+  document.body.dataset.online = on ? '1' : '0';
+  for (const id of ['peer-pill', 'dev-online']) {
+    const el = $(id);
+    el.className = 'pill ' + (on ? 'pill-on' : 'pill-off');
+    el.querySelector('span').textContent = S.conn !== 'connected' && id === 'peer-pill'
+      ? (S.conn === 'connecting' ? '连接服务器中…' : '未连接服务器')
+      : on ? (id === 'peer-pill' ? '设备在线' : '在线') : (id === 'peer-pill' ? '设备离线' : '离线');
   }
-  ui.pageConfig.hidden = false;
-  ui.pageMain.hidden = true;
-  // Cancel button only meaningful if we already have a saved config.
-  ui.btnConfigCancel.hidden = !loadConfig();
+  $('dev-hb').textContent = S.lastHb ? `心跳 ${fmtAgo(S.lastHb / 1000)}` : '还没收到心跳';
 }
+setInterval(() => { renderOnline(); renderPresence(); renderDeviceLast(); }, 1000);
 
-function showMain() {
-  ui.pageConfig.hidden = true;
-  ui.pageMain.hidden = false;
-}
-
-// ============ status bar ============
-function setConnStatus(s) {
-  // s: 'connecting' | 'connected' | 'disconnected' | 'error'
-  ui.connDot.className = 'dot ' + ({
-    connecting: 'dot-connecting',
-    connected: 'dot-ok',
-    disconnected: 'dot-off',
-    error: 'dot-err',
-  }[s] || 'dot-off');
-  ui.connText.textContent = ({
-    connecting: '连接中…',
-    connected: '已连接',
-    disconnected: '未连接',
-    error: '连接出错',
-  }[s] || '未连接');
-}
-
-function updateHeartbeatDisplay() {
-  if (!lastHeartbeatTs) {
-    ui.heartbeat.textContent = '⏱ --';
-    return;
-  }
-  const sec = Math.floor((Date.now() - lastHeartbeatTs) / 1000);
-  if (sec < 60) ui.heartbeat.textContent = `⏱ ${sec}s 前`;
-  else ui.heartbeat.textContent = `⏱ ${Math.floor(sec / 60)} 分钟前`;
-}
-setInterval(updateHeartbeatDisplay, 5000);
-
-function setPetOnline(online) {
-  petOnline = online;
-  ui.offlineBanner.hidden = online;
-  // disable voice & command buttons while offline
-  ui.btnPtt.disabled = !online;
-  ui.cmdBtns.forEach((b) => { b.disabled = !online; });
-}
-
-function setDogState(stateName) {
-  const info = STATE_MAP[stateName] || { emoji: '🐶', cn: stateName || '?' };
-  ui.dogEmoji.textContent = info.emoji;
-  ui.dogState.textContent = stateName || 'unknown';
-  ui.dogStateCn.textContent = info.cn;
-  // small pop animation
-  ui.dogEmoji.style.transform = 'scale(1.2)';
-  setTimeout(() => { ui.dogEmoji.style.transform = ''; }, 200);
-}
-
-// ============ message history ============
-function pushMsg(text, ts) {
-  msgHistory.unshift({ text, ts: ts || Date.now() });
-  if (msgHistory.length > 10) msgHistory.length = 10;
-  renderMsgs();
-}
-
-function renderMsgs() {
-  if (!msgHistory.length) {
-    ui.msgList.innerHTML = '<li class="empty">还没收到狗狗的消息</li>';
-    return;
-  }
-  ui.msgList.innerHTML = msgHistory.map((m) => {
-    const d = new Date(m.ts);
-    const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-    return `<li>${escapeHtml(m.text)}<span class="time">${time}</span></li>`;
-  }).join('');
-}
-
-function pad(n) { return n < 10 ? '0' + n : '' + n; }
-
-function escapeHtml(s) {
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-// ============ MQTT events ============
-mqtt.addEventListener('status', (e) => setConnStatus(e.detail));
-
-mqtt.addEventListener('error', (e) => {
-  console.warn('mqtt error', e.detail);
-});
-
-mqtt.addEventListener('state', (e) => {
-  const d = e.detail || {};
-  if (d.state) setDogState(d.state);
-});
-
-mqtt.addEventListener('status-data', (e) => {
-  const d = e.detail || {};
-  lastHeartbeatTs = Date.now();
-  if (typeof d.battery === 'number') ui.battery.textContent = `🔋 ${d.battery}%`;
-  if (typeof d.rssi === 'number') ui.rssi.textContent = `📶 ${d.rssi}dBm`;
-  if (d.state) setDogState(d.state);
-  updateHeartbeatDisplay();
-});
-
-mqtt.addEventListener('msg', (e) => {
-  const { text, ts } = e.detail || {};
-  if (text) pushMsg(text, ts);
-});
-
-mqtt.addEventListener('audio', (e) => {
-  audio.pushIncoming(e.detail);
-});
-
-mqtt.addEventListener('pet-online', (e) => setPetOnline(!!e.detail));
-
-// ============ Audio events ============
-audio.addEventListener('level', (e) => {
-  const { mic, spk } = e.detail || {};
-  ui.meterMic.style.width = Math.min(100, Math.round((mic || 0) * 140)) + '%';
-  ui.meterSpk.style.width = Math.min(100, Math.round((spk || 0) * 140)) + '%';
-});
-
-audio.addEventListener('chunk', (e) => {
-  // e.detail is Uint8Array with WUFF header
-  if (mqtt.isConnected && petOnline) {
-    mqtt.publishBinary('audio/to-pet', e.detail);
+// ================= incoming =================
+mqtt.addEventListener('message', (e) => {
+  const { suffix, payload, retained } = e.detail;
+  switch (suffix) {
+    case 'online': S.online = text(payload).trim(); renderOnline(); break;
+    case 'status': onStatus(json(payload), retained); break;
+    case 'presence': S.presence = payload.length ? json(payload) : null; renderPresence(); break;
+    case 'inbox/from-pet': onInbox(json(payload)); break;
+    case 'voice/from-pet': onVoiceChunk(payload); break;
+    case 'receipt': onReceipt(json(payload)); break;
+    case 'event': onEvent(json(payload)); break;
+    case 'log': onLog(json(payload)); break;
   }
 });
 
-audio.addEventListener('error', (e) => {
-  console.warn('audio error', e.detail);
-  ui.voiceHint.textContent = '无法访问麦克风：' + (e.detail && e.detail.message ? e.detail.message : e.detail);
-});
+function onStatus(d, retained) {
+  if (!d) return;
+  S.status = d;
+  // A retained status is a stale snapshot: only its own ts counts as a heartbeat.
+  S.lastHb = retained ? (d.ts ? Math.min(Date.now(), d.ts * 1000) : 0) : Date.now();
+  renderOnline();
+  renderDevice();
+  if (!Number.isInteger(d.last_event_seq)) return;
+  if (d.last_event_seq < S.lastSeq) resetEvents(); // device log was wiped / seq restarted
+  else if (d.last_event_seq > S.lastSeq) requestLog();
+}
 
-audio.addEventListener('rec-state', (e) => {
-  if (e.detail) {
-    ui.btnPtt.classList.add('active');
-    ui.btnPtt.querySelector('.ptt-label').textContent = '录音中… 松开发送';
-  } else {
-    ui.btnPtt.classList.remove('active');
-    ui.btnPtt.querySelector('.ptt-label').textContent = '按住说话';
-  }
-});
+async function resetEvents() {
+  S.events.clear();
+  S.lastSeq = 0;
+  S.missAck = 0;
+  await db.clear('events');
+  await db.put('kv', 0, 'lastSeq');
+  await db.put('kv', 0, 'missAck');
+  clearTimeout(logStall);
+  logStall = 0;
+  renderLog();
+  requestLog();
+}
 
-// ============ unlock audio on first user gesture ============
-async function unlockAudio() {
-  if (audioUnlocked) return;
-  try {
-    await audio.ensureContext();
-    audioUnlocked = true;
-    ui.voiceHint.textContent = '麦克风已就绪。按住按钮说话。';
-  } catch (e) {
-    ui.voiceHint.textContent = '音频上下文激活失败：' + e.message;
+// ================= chat =================
+async function saveMsg(m) {
+  m.at = m.at || S.msgs.get(m.id)?.at || Date.now(); // chat order = local arrival order
+  S.msgs.set(m.id, m);
+  await db.put('msgs', m);
+  renderMsg(m);
+  updateBadges();
+}
+
+function setMsgStatus(id, status) {
+  const m = S.msgs.get(id);
+  if (!m || m.dir !== 'out' || RANK[status] <= RANK[m.status]) return;
+  m.status = status;
+  saveMsg(m);
+}
+
+function onReceipt(r) {
+  if (r && r.id && RANK[r.status] !== undefined) setMsgStatus(r.id, r.status);
+}
+
+function onInbox(m) {
+  if (!m || !m.id) return;
+  if (m.type === 'text') {
+    if (S.msgs.has(m.id)) return;
+    saveMsg({ id: m.id, dir: 'in', type: 'text', text: String(m.text || '').slice(0, 200), ts: m.ts || nowSec(), unread: true });
+    notifyIncoming();
+  } else if (m.type === 'voice') {
+    if (voiceDone(m.id)) return;
+    asmPiece(m.id).meta = m;
+    asmCheck(m.id);
   }
 }
 
-['touchstart', 'click'].forEach((ev) => {
-  document.addEventListener(ev, unlockAudio, { passive: true });
+// --- device voice assembly (§3.2: any order, 10 s timeout, missing chunks = silence) ---
+const asm = new Map();
+// a clip already stored complete is final: late duplicates must not overwrite it
+const voiceDone = (id) => { const m = S.msgs.get(id); return !!(m && m.type === 'voice' && !m.partial); };
+
+function asmPiece(id) {
+  let a = asm.get(id);
+  if (!a) { a = { meta: null, chunks: new Map(), total: 0, sr: 0, recv: nowSec(), timer: 0, done: false }; asm.set(id, a); }
+  clearTimeout(a.timer);
+  a.timer = setTimeout(() => asmFinish(id), ASSEMBLY_TIMEOUT_MS);
+  return a;
+}
+
+function onVoiceChunk(buf) {
+  const f = decodeWuf2(buf);
+  if (!f || !f.id || f.bits !== 16 || f.ch !== 1 || voiceDone(f.id)) return;
+  const a = asmPiece(f.id);
+  a.chunks.set(f.seq, f.pcm);
+  a.total = Math.max(a.total, f.total);
+  a.sr = f.sr;
+  asmCheck(f.id);
+}
+
+function asmCheck(id) {
+  const a = asm.get(id);
+  const total = a.meta?.chunks || a.total;
+  if (a.meta && total && a.chunks.size >= total) asmFinish(id);
+}
+
+async function asmFinish(id) {
+  const a = asm.get(id);
+  if (!a) return;
+  clearTimeout(a.timer);
+  if (voiceDone(id)) { asm.delete(id); return; }
+  const total = a.meta?.chunks || a.total;
+  const sr = a.meta?.sr || a.sr || 16000;
+  if (!total) { asm.delete(id); return; }
+  const expect = a.meta?.dur_ms ? Math.round((a.meta.dur_ms * sr) / 1000) : 0;
+  const { pcm, partial } = assembleVoice(a.chunks, total, expect);
+  const prev = S.msgs.get(id);
+  await saveMsg({
+    id, dir: 'in', type: 'voice', sr, pcm: pcm.buffer,
+    dur_ms: a.meta?.dur_ms || Math.round((pcm.length / sr) * 1000),
+    ts: a.meta?.ts || prev?.ts || a.recv, partial,
+    unread: prev ? prev.unread : true, receipted: prev?.receipted,
+  });
+  if (!prev) notifyIncoming();
+  // keep the buffer a minute so late chunks/meta can still patch a partial clip
+  if (!a.done) { a.done = true; setTimeout(() => asm.delete(id), 60000); }
+}
+
+function notifyIncoming() {
+  if (navigator.vibrate) navigator.vibrate(60);
+  if (S.tab === 'chat') markTextsRead();
+}
+
+// auto receipt/to-pet "read" for device texts while the chat is on screen
+function markTextsRead() {
+  if (S.tab !== 'chat' || document.visibilityState !== 'visible') return;
+  for (const m of S.msgs.values()) {
+    if (m.dir === 'in' && m.type === 'text' && m.unread) sendMyReceipt(m, 'read');
+  }
+}
+document.addEventListener('visibilitychange', markTextsRead);
+
+function sendMyReceipt(m, status) {
+  m.unread = false;
+  saveMsg(m);
+  if (m.receipted) return;
+  m.receipted = true;
+  enqueue([{ suffix: 'receipt/to-pet', payload: JSON.stringify({ id: m.id, status, ts: nowSec() }) }]);
+}
+
+function updateBadges() {
+  const n = [...S.msgs.values()].filter((m) => m.dir === 'in' && m.unread).length;
+  const b = $('badge-chat');
+  b.hidden = !n;
+  b.textContent = n;
+}
+
+// --- sending ---
+async function sendText(t) {
+  const m = { id: makeId('p'), dir: 'out', type: 'text', text: t, ts: nowSec(), show_at: S.schedAt, status: 'queued' };
+  await saveMsg(m);
+  scrollChat(true);
+  enqueue([{ suffix: 'inbox/to-pet', payload: JSON.stringify({ id: m.id, type: 'text', text: t, ts: m.ts, show_at: m.show_at }), metaOf: m.id }]);
+  clearSchedule();
+}
+
+async function sendVoice(pcm, durMs) {
+  const id = makeId('p');
+  const frames = chunkVoice(id, pcm, VOICE_SR_OUT);
+  const m = { id, dir: 'out', type: 'voice', sr: VOICE_SR_OUT, pcm: pcm.buffer, dur_ms: durMs, ts: nowSec(), show_at: S.schedAt, status: 'queued' };
+  await saveMsg(m);
+  scrollChat(true);
+  const meta = { id, type: 'voice', dur_ms: durMs, sr: VOICE_SR_OUT, chunks: frames.length, ts: m.ts, show_at: m.show_at };
+  enqueue([{ suffix: 'inbox/to-pet', payload: JSON.stringify(meta), metaOf: id }, ...frames.map((f) => ({ suffix: 'voice/to-pet', payload: f }))]);
+  clearSchedule();
+}
+
+$('chat-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const t = $('chat-input').value.trim();
+  if (!t) return;
+  $('chat-input').value = '';
+  sendText(t);
 });
 
-// ============ PTT (push-to-talk) ============
-function bindPtt() {
-  const btn = ui.btnPtt;
-  let pressed = false;
+// --- schedule ---
+function localInputValue(d) {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+$('btn-sched').addEventListener('click', () => {
+  const row = $('sched-row');
+  if (!row.hidden) { clearSchedule(); return; }
+  const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(8, 0, 0, 0);
+  const inp = $('sched-input');
+  inp.min = localInputValue(new Date());
+  inp.value = localInputValue(d);
+  row.hidden = false;
+  onSchedChange();
+});
+function onSchedChange() {
+  const v = $('sched-input').value;
+  const t = v ? Math.floor(new Date(v) / 1000) : 0;
+  S.schedAt = t > nowSec() ? t : 0;
+  $('btn-sched').classList.toggle('on', !!S.schedAt);
+  $('sched-row').querySelector('span').textContent = S.schedAt ? '⏰ ' + fmtSchedule(S.schedAt).replace('定时 · ', '') + ' 送达' : '⏰ 选个将来的时间';
+}
+$('sched-input').addEventListener('input', onSchedChange);
+$('sched-input').addEventListener('change', onSchedChange);
+$('sched-clear').addEventListener('click', clearSchedule);
+function clearSchedule() {
+  S.schedAt = 0;
+  $('sched-row').hidden = true;
+  $('btn-sched').classList.remove('on');
+}
 
-  const start = async (e) => {
-    if (e) e.preventDefault();
-    if (pressed || btn.disabled) return;
-    pressed = true;
-    await unlockAudio();
+// --- voice mode / hold to record ---
+let voiceMode = false;
+$('btn-mode').addEventListener('click', () => {
+  voiceMode = !voiceMode;
+  $('btn-mode').textContent = voiceMode ? '⌨' : '🎤';
+  $('chat-input').hidden = voiceMode;
+  $('btn-send').hidden = voiceMode;
+  $('btn-hold').hidden = !voiceMode;
+});
+
+(function bindHold() {
+  const btn = $('btn-hold');
+  let t0 = 0, y0 = 0, cancel = false, tick = 0, active = false;
+  const ov = $('rec-overlay');
+  const finish = (send) => {
+    if (!active) return;
+    active = false;
+    clearInterval(tick);
+    ov.hidden = true;
+    btn.classList.remove('active');
+    btn.textContent = '按住 说话';
+    const r = audio.stopRecording(VOICE_SR_OUT);
+    if (!r || !send) return;
+    if (r.durMs < 1000) { toast('说话时间太短'); return; }
+    const max = (VOICE_MAX_MS / 1000) * VOICE_SR_OUT;
+    const pcm = r.pcm.length > max ? r.pcm.slice(0, max) : r.pcm;
+    sendVoice(pcm, Math.round((pcm.length / VOICE_SR_OUT) * 1000));
+  };
+  btn.addEventListener('pointerdown', async (e) => {
+    e.preventDefault();
+    if (active) return;
+    try { btn.setPointerCapture(e.pointerId); } catch {}
+    active = true; cancel = false; y0 = e.clientY; t0 = Date.now();
+    btn.classList.add('active');
+    btn.textContent = '松开 发送';
+    ov.hidden = false;
+    ov.classList.remove('cancel');
+    $('rec-time').textContent = '0″';
+    $('rec-hint').textContent = '松开发送 · 上滑取消';
     try {
       await audio.startRecording();
     } catch (err) {
-      pressed = false;
-      console.warn('start rec fail', err);
-    }
-  };
-
-  const end = (e) => {
-    if (e) e.preventDefault();
-    if (!pressed) return;
-    pressed = false;
-    audio.stopRecording();
-  };
-
-  btn.addEventListener('touchstart', start, { passive: false });
-  btn.addEventListener('touchend', end, { passive: false });
-  btn.addEventListener('touchcancel', end, { passive: false });
-  btn.addEventListener('mousedown', start);
-  btn.addEventListener('mouseup', end);
-  btn.addEventListener('mouseleave', end);
-  // Safety: stop recording if window loses focus
-  window.addEventListener('blur', end);
-}
-
-// ============ text & command sends ============
-function bindCommands() {
-  ui.formMsg.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const text = ui.msgInput.value.trim();
-    if (!text) return;
-    if (!mqtt.isConnected) {
-      alert('当前未连接 MQTT');
+      active = false; ov.hidden = true; btn.classList.remove('active'); btn.textContent = '按住 说话';
+      toast('无法使用麦克风：' + (err.message || err));
       return;
     }
-    const ok = mqtt.publishJson('msg/to-pet', { text, ts: Date.now() }, { retain: true });
-    if (ok) {
-      ui.msgInput.value = '';
-    }
+    if (!active) { audio.cancelRecording(); return; } // released while mic was starting
+    tick = setInterval(() => {
+      const s = (Date.now() - t0) / 1000;
+      $('rec-time').textContent = Math.floor(s) + '″';
+      $('rec-level').style.width = Math.min(100, audio.level * 160) + '%';
+      if (s * 1000 >= VOICE_MAX_MS) finish(true); // §3.1: ≤ 20 s, auto-send
+    }, 100);
   });
+  btn.addEventListener('pointermove', (e) => {
+    if (!active) return;
+    cancel = y0 - e.clientY > 70;
+    ov.classList.toggle('cancel', cancel);
+    $('rec-hint').textContent = cancel ? '松开手指，取消发送' : '松开发送 · 上滑取消';
+  });
+  btn.addEventListener('pointerup', () => finish(!cancel));
+  btn.addEventListener('pointercancel', () => finish(false));
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
+})();
 
-  ui.cmdBtns.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const cmd = btn.dataset.cmd;
-      if (!cmd || !mqtt.isConnected) return;
-      mqtt.publishJson('cmd', { cmd, ttl: 5000 });
-    });
+// --- rendering ---
+const els = new Map();
+function scrollChat(force) {
+  const list = $('chat-list');
+  if (force || list.scrollHeight - list.scrollTop - list.clientHeight < 160) list.scrollTop = list.scrollHeight;
+}
+
+function statusText(m) {
+  if (m.dir !== 'out') return '';
+  if (m.status === 'queued') return S.conn === 'connected' ? '发送中' : '等待网络';
+  return STATUS_CN[m.status] || '';
+}
+
+function renderMsg(m) {
+  const list = $('chat-list');
+  $('chat-empty').hidden = true;
+  let el = els.get(m.id);
+  const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 160;
+  if (!el) {
+    el = document.createElement('div');
+    el.dataset.id = m.id;
+    el.dataset.at = m.at;
+    els.set(m.id, el);
+    let before = null;
+    for (const c of list.querySelectorAll('.msg')) if (+c.dataset.at > m.at) { before = c; break; }
+    list.insertBefore(el, before);
+  }
+  el.className = `msg ${m.dir} ${m.type}` + (m.unread ? ' unread' : '');
+  el.dataset.status = m.status || '';
+  let body;
+  if (m.type === 'voice') {
+    const sec = Math.max(1, Math.round(m.dur_ms / 1000));
+    const w = Math.min(100, 30 + sec * 3.5);
+    body = `<button class="bubble voice-bubble" style="width:${w}%"><span class="vicon">${m.dir === 'out' ? '' : '▶'}</span><span class="wave"><i></i><i></i><i></i><i></i></span><span class="vdur">${sec}″</span><span class="vicon">${m.dir === 'out' ? '◀' : ''}</span></button>`;
+  } else {
+    body = `<div class="bubble">${esc(m.text)}</div>`;
+  }
+  const meta = [fmtHM(m.ts)];
+  if (m.show_at) meta.push(`<span class="sched">${fmtSchedule(m.show_at)}</span>`);
+  if (m.partial) meta.push('部分丢失');
+  const st = statusText(m);
+  if (st) meta.push(`<span class="st st-${m.status}">${st}</span>`);
+  el.innerHTML = (m.dir === 'in' ? '<div class="av av-idle av-face"></div>' : '') +
+    `<div class="msg-col">${body}<div class="meta">${meta.join(' · ')}</div></div>`;
+  if (m.type === 'voice') el.querySelector('.bubble').addEventListener('click', () => playMsg(m.id));
+  if (nearBottom) scrollChat(true);
+}
+
+function refreshQueuedLabels() {
+  for (const m of S.msgs.values()) if (m.dir === 'out' && m.status === 'queued') renderMsg(m);
+}
+
+let playingId = null;
+async function playMsg(id) {
+  const m = S.msgs.get(id);
+  if (!m || !m.pcm) return;
+  if (playingId === id) { audio.stop(); return; }
+  if (m.dir === 'in' && m.unread) sendMyReceipt(m, 'played');
+  playingId = id;
+  els.get(id)?.classList.add('playing');
+  try { await audio.play(new Int16Array(m.pcm), m.sr); } catch (e) { toast('播放失败：' + e.message); }
+  els.get(id)?.classList.remove('playing');
+  if (playingId === id) playingId = null;
+}
+
+// ================= presence =================
+function renderActs() {
+  $('act-grid').innerHTML = ACTS.map((a) =>
+    `<button class="act" data-act="${a.act}"><span class="av av-${a.anim}"></span><b>${a.emoji} ${a.label}</b></button>`).join('');
+  $('act-grid').addEventListener('click', (e) => {
+    const b = e.target.closest('.act');
+    if (b) setPresence(presenceFor(b.dataset.act, S.durSel));
   });
 }
 
-// ============ settings button ============
-ui.btnSettings.addEventListener('click', () => {
-  const cfg = loadConfig();
-  showConfig(cfg);
+$('dur-chips').addEventListener('click', (e) => {
+  const c = e.target.closest('.chip');
+  if (!c) return;
+  document.querySelectorAll('#dur-chips .chip').forEach((x) => x.classList.toggle('on', x === c));
+  S.durSel = c.dataset.dur === '' ? undefined : +c.dataset.dur;
 });
+$('btn-free').addEventListener('click', () => setPresence(presenceFor('free')));
+$('btn-free-now').addEventListener('click', () => setPresence(presenceFor('free')));
 
-ui.btnConfigCancel.addEventListener('click', () => {
-  const cfg = loadConfig();
-  if (cfg) {
-    showMain();
+async function setPresence(p) {
+  S.presence = p;
+  renderPresence();
+  // only the newest presence matters: drop queued older ones
+  for (const [k, it] of await db.entries('outbox')) if (it.suffix === 'presence') await db.del('outbox', k);
+  if (!mqtt.connected) toast('暂时没连上，连上后自动同步');
+  const done = enqueue([{ suffix: 'presence', payload: JSON.stringify(p), retain: true }]);
+  done.then(() => toast(p.mode === 'free' ? '已切回自由模式' : `已同步：${p.label}`));
+  return done;
+}
+
+function presenceExpired(p) { return p && p.mode === 'sync' && p.until && p.until <= nowSec(); }
+
+function renderPresence() {
+  const p = S.presence;
+  const sync = p && p.mode === 'sync' && !presenceExpired(p);
+  setAv($('now-av'), sync ? actInfo(p.act).anim : 'idle');
+  $('now-label').textContent = sync ? (p.label || actInfo(p.act).label) : '自由模式';
+  $('now-remain').textContent = sync ? (p.until ? `还剩 ${fmtRemain(p.until)}` : '手动结束前一直保持') : '分身在自己生活';
+  $('btn-free-now').hidden = !sync;
+  document.querySelectorAll('.act').forEach((b) => b.classList.toggle('on', !!sync && b.dataset.act === p.act));
+}
+
+// ================= device =================
+const ANIM_CN = { idle: '发呆', walk: '散步', happy: '开心', sad: '难过', sleep: '睡觉', angry: '生气', eat: '吃饭', wag: '摇尾巴', sit: '坐着', headphone: '听歌', coding: '敲代码', pet: '想你' };
+const STAT_CN = [['food', '饱食', '🍚'], ['mood', '心情', '😊'], ['energy', '精力', '⚡'], ['love', '亲密', '💗']];
+
+function renderDevice() {
+  const d = S.status;
+  if (!d) return;
+  const anim = String(d.anim || 'idle').toLowerCase();
+  setAv($('dev-av'), ANIM_CN[anim] ? anim : 'idle');
+  $('dev-anim').textContent = `正在${ANIM_CN[anim] || anim}` + (d.asleep ? ' · 屏幕已休眠' : '');
+  $('dev-batt').textContent = d.battery != null ? `${d.charging ? '⚡' : ''}${d.battery}%` : '--';
+  $('dev-rssi').textContent = d.rssi != null ? `${d.rssi > -60 ? '强' : d.rssi > -75 ? '中' : '弱'} ${d.rssi}` : '--';
+  $('dev-unread').textContent = d.unread ?? '--';
+  const st = d.stats || {};
+  $('dev-stats').innerHTML = STAT_CN.map(([k, cn, em]) => {
+    const n = Number(st[k]);
+    const ok = Number.isFinite(n);
+    const v = ok ? Math.max(0, Math.min(100, Math.round(n))) : 0;
+    return `<div class="bar-row"><span>${em} ${cn}</span><div class="bar"><i class="bar-${k}" style="width:${v}%"></i></div><b>${ok ? v : '--'}</b></div>`;
+  }).join('');
+  const up = d.uptime ? `${Math.floor(d.uptime / 3600)} 小时 ${Math.floor((d.uptime % 3600) / 60)} 分` : '--';
+  $('dev-meta').textContent = `固件 ${d.fw || '?'} · 已运行 ${up} · ${d.time_synced ? '已校时' : '未校时'}`;
+}
+
+const INTERACT = new Set(['pat', 'feed', 'play', 'poke', 'dizzy', 'miss_you', 'read', 'played', 'voice_sent', 'reply_sent', 'wake', 'sleep']);
+function renderDeviceLast() {
+  let last = 0;
+  for (const e of S.events.values()) if (INTERACT.has(e.type) && e.ts > last) last = e.ts;
+  $('dev-last').textContent = last ? fmtAgo(last) : '--';
+}
+
+async function sendCmd(obj, okMsg) {
+  try {
+    await mqtt.publish('cmd', obj);
+    if (okMsg) toast(okMsg);
+    return true;
+  } catch {
+    toast('还没连上，稍后再试');
+    return false;
   }
-});
+}
+document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => {
+  const msg = { poke: `你拍了拍${S.who}`, heart: '比心已送达 💗', celebrate: '撒花 🎉' }[b.dataset.cmd];
+  sendCmd({ cmd: b.dataset.cmd }, msg);
+}));
+$('dev-vol').addEventListener('change', (e) => sendCmd({ cmd: 'volume', value: +e.target.value }, `音量 ${e.target.value}`));
 
-// ============ config form ============
-ui.formConfig.addEventListener('submit', (e) => {
-  e.preventDefault();
-  const cfg = {
-    broker: ui.cfgBroker.value.trim(),
-    username: ui.cfgUsername.value,
-    password: ui.cfgPassword.value,
-    petId: ui.cfgPetId.value.trim() || 'puppy01',
-  };
-  if (!cfg.broker.startsWith('ws://') && !cfg.broker.startsWith('wss://')) {
-    alert('Broker 必须是 ws:// 或 wss:// 开头');
+// ================= events / log =================
+let logStall = 0;
+let logFirst = false, logRetries = 0;
+function requestLog() {
+  if (!mqtt.connected || logStall) return;
+  logFirst = true; // the first batch of a response may start past lastSeq+1 (ring-buffer eviction)
+  mqtt.publish('log/req', { since_seq: S.lastSeq }).catch(() => {});
+  $('log-sync').textContent = '同步中…';
+  logStall = setTimeout(() => { logStall = 0; }, 5000);
+}
+$('btn-log-sync').addEventListener('click', () => { clearTimeout(logStall); logStall = 0; requestLog(); });
+
+async function storeEvents(list) {
+  const fresh = [];
+  for (const e of list) {
+    // untrusted payload: integer seq; a malformed type is replaced (not the whole event dropped)
+    // so the seq still counts for log contiguity
+    if (!e || !Number.isInteger(e.seq) || S.events.has(e.seq)) continue;
+    const type = typeof e.type === 'string' && /^[a-z_]{1,24}$/.test(e.type) ? e.type : 'unknown';
+    const ev = { seq: e.seq, ts: Number(e.ts) || nowSec(), type, data: e.data && typeof e.data === 'object' ? e.data : {} };
+    S.events.set(ev.seq, ev);
+    fresh.push(ev);
+  }
+  if (fresh.length) {
+    await db.putMany('events', fresh);
+    if (S.events.size > MAX_EVENTS + 200) {
+      await db.trim('events', MAX_EVENTS);
+      [...S.events.keys()].sort((a, b) => a - b).slice(0, S.events.size - MAX_EVENTS).forEach((k) => S.events.delete(k));
+    }
+  }
+  return fresh;
+}
+
+async function setLastSeq(n) {
+  if (n <= S.lastSeq) return;
+  S.lastSeq = n;
+  await db.put('kv', n, 'lastSeq');
+}
+
+// lastSeq = highest seq up to which we hold every event, so log/req never skips a hole.
+async function advanceSeq() {
+  let n = S.lastSeq;
+  while (S.events.has(n + 1)) n++;
+  await setLastSeq(n);
+}
+const maxSeq = () => { let m = 0; for (const k of S.events.keys()) if (k > m) m = k; return m; };
+
+async function onEvent(e) {
+  if (!e || !Number.isInteger(e.seq)) return;
+  const fresh = await storeEvents([e]);
+  await advanceSeq();
+  if (e.seq > S.lastSeq) requestLog(); // gap: backfill (QoS0 uplink may drop)
+  afterEvents(fresh);
+}
+
+async function onLog(r) {
+  if (!r || !Array.isArray(r.events)) return;
+  const fresh = await storeEvents(r.events);
+  const seqs = r.events.map((e) => e.seq).filter(Number.isInteger);
+  if (logFirst) {
+    // older events fell out of the device's ring: accept the jump once, at the start of a response
+    const first = seqs.length ? Math.min(...seqs) : (Number(r.upto) || 0) + 1;
+    if (first > S.lastSeq + 1) await setLastSeq(first - 1);
+    logFirst = false;
+  }
+  const before = S.lastSeq;
+  await advanceSeq();
+  if (S.lastSeq > before) logRetries = 0;
+  clearTimeout(logStall);
+  logStall = 0;
+  if (r.more) {
+    // device streams the next batch by itself; if it stalls, ask again from where we are
+    logStall = setTimeout(() => { logStall = 0; requestLog(); }, 2000);
+  } else if (maxSeq() > S.lastSeq && logRetries++ < 3) {
+    requestLog(); // a middle batch was lost (QoS0): fetch the hole again
+  } else {
+    S.logSyncAt = nowSec();
+  }
+  afterEvents(fresh);
+}
+
+function afterEvents(fresh) {
+  renderLogSync();
+  if (!fresh.length) return;
+  if (S.tab === 'log') renderLog(); else $('badge-log').hidden = false;
+  renderDeviceLast();
+  const miss = fresh.filter((e) => e.type === 'miss_you' && e.seq > S.missAck && nowSec() - e.ts < 1800).pop();
+  if (miss) showMiss(miss);
+}
+
+function renderLogSync() {
+  $('log-sync').textContent = logStall ? '同步中…' : S.logSyncAt ? `已同步到 #${S.lastSeq} · ${fmtHM(S.logSyncAt)}` : `本地 ${S.events.size} 条`;
+}
+
+function dayLabel(sec) {
+  const d = new Date(sec * 1000); d.setHours(0, 0, 0, 0);
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  const diff = Math.round((t - d) / 86400000);
+  return diff === 0 ? '今天' : diff === 1 ? '昨天' : diff === 2 ? '前天' : `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+function renderLog() {
+  const groups = groupEvents([...S.events.values()]).slice(0, 300);
+  let html = '', lastDay = '';
+  for (const g of groups) {
+    const day = dayLabel(g.last.ts);
+    if (day !== lastDay) { html += `<li class="day">${day}</li>`; lastDay = day; }
+    const info = eventInfo(g.last.type);
+    html += `<li class="ev ev-${esc(g.last.type)}"><time>${fmtHM(g.last.ts)}</time><span class="ev-emo">${info.emoji}</span>` +
+      `<span class="ev-text">${esc(info.text(S.who, g.last.data))}${g.count > 1 ? ` <b class="x">×${g.count}</b>` : ''}</span></li>`;
+  }
+  $('timeline').innerHTML = html || '<li class="empty">还没有互动记录<br><small>她摸摸小分身、喂它吃饭，这里都会记下来</small></li>';
+  renderReport();
+  renderLogSync();
+}
+
+const WD = '日一二三四五六';
+function renderReport() {
+  const w = weekly([...S.events.values()]);
+  $('report-summary').textContent = weeklySummary(w, S.who);
+  $('report-total').textContent = `共 ${w.total} 次`;
+  const max = Math.max(1, ...w.days.map((d) => d.count));
+  $('report-chart').innerHTML = w.days.map((d, i) =>
+    `<div class="col${i === 6 ? ' today' : ''}"><small>${d.count || ''}</small><i style="height:${(d.count / max) * 100}%"></i><span>${i === 6 ? '今' : WD[d.date.getDay()]}</span></div>`).join('');
+  const types = Object.entries(w.byType).sort((a, b) => b[1] - a[1]);
+  const tmax = Math.max(1, ...types.map((t) => t[1]));
+  $('report-types').innerHTML = types.map(([t, n]) => {
+    const info = eventInfo(t);
+    return `<li data-type="${esc(t)}"><span>${info.emoji} ${esc(info.name)}</span><div class="bar"><i style="width:${(n / tmax) * 100}%"></i></div><b>${n}</b></li>`;
+  }).join('') || '<li class="empty">最近 7 天还没有记录</li>';
+}
+
+document.querySelectorAll('.seg-btn').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('.seg-btn').forEach((x) => x.classList.toggle('on', x === b));
+  $('seg-timeline').hidden = b.dataset.seg !== 'timeline';
+  $('seg-report').hidden = b.dataset.seg !== 'report';
+}));
+
+// ================= 想你 =================
+let missShown = null;
+function showMiss(e) {
+  missShown = e;
+  $('miss-title').textContent = `${S.who}在想你`;
+  $('miss-time').textContent = fmtHM(e.ts);
+  $('miss-banner').hidden = false;
+  document.body.classList.add('missing');
+  if (navigator.vibrate) navigator.vibrate([200, 100, 200, 100, 400]);
+}
+async function closeMiss() {
+  $('miss-banner').hidden = true;
+  document.body.classList.remove('missing');
+  if (missShown) { S.missAck = missShown.seq; await db.put('kv', S.missAck, 'missAck'); }
+}
+$('btn-miss-back').addEventListener('click', async () => {
+  if (await sendCmd({ cmd: 'miss_back' }, `已告诉${S.who}：我也想你 💗`)) closeMiss();
+});
+$('btn-miss-close').addEventListener('click', closeMiss);
+
+// ================= URL quick sync =================
+async function quickSync(params) {
+  const act = params.get('act');
+  const durRaw = params.get('dur');
+  const p = presenceFor(act, durRaw === null || durRaw === '' ? undefined : +durRaw);
+  const label = params.get('label');
+  if (label && p.mode === 'sync') p.label = label.slice(0, 16);
+  history.replaceState(null, '', location.pathname); // don't re-sync on reload
+  const q = $('quick');
+  setAv($('quick-av'), p.mode === 'sync' ? actInfo(p.act).anim : 'idle');
+  $('quick-title').textContent = '正在同步…';
+  $('quick-sub').textContent = p.mode === 'sync' ? p.label : '自由模式';
+  q.hidden = false;
+  q.dataset.state = 'pending';
+  await setPresence(p);
+  $('quick-title').textContent = '已同步 ✓';
+  $('quick-sub').textContent = p.mode === 'sync' ? `${p.label}${p.until ? ' · ' + fmtRemain(p.until) : ''}` : '自由模式';
+  q.dataset.state = 'done';
+  setTimeout(() => { q.hidden = true; }, 2500);
+}
+$('quick').addEventListener('click', () => { $('quick').hidden = true; });
+
+// ================= boot =================
+async function boot() {
+  renderActs();
+  S.cfg = loadCfg();
+  const params = new URLSearchParams(location.search);
+  if (!S.cfg || !S.cfg.broker) {
+    openConfig(params.get('act') ? '先填好连接信息，保存后会自动同步状态。' : '第一次使用，先连上 broker 吧。');
     return;
   }
-  saveConfig(cfg);
-  showMain();
-  setConnStatus('connecting');
-  mqtt.connect(cfg);
-});
-
-// ============ boot ============
-function boot() {
-  bindPtt();
-  bindCommands();
-
-  const cfg = loadConfig();
-  if (cfg && cfg.broker) {
-    showMain();
-    setConnStatus('connecting');
-    mqtt.connect(cfg);
-  } else {
-    showConfig(null);
-  }
+  S.who = S.cfg.who || '她';
+  $('chat-input').placeholder = `想对${S.who}说的话…`;
+  await db.openDb(S.cfg.petId);
+  S.lastSeq = (await db.get('kv', 'lastSeq')) || 0;
+  S.missAck = (await db.get('kv', 'missAck')) || 0;
+  for (const e of await db.all('events')) S.events.set(e.seq, e);
+  const msgs = (await db.all('msgs')).sort((a, b) => a.at - b.at);
+  for (const m of msgs.slice(0, Math.max(0, msgs.length - MAX_MSGS))) await db.del('msgs', m.id);
+  for (const m of msgs.slice(-MAX_MSGS)) { S.msgs.set(m.id, m); renderMsg(m); }
+  updateBadges();
+  renderPresence();
+  renderLog();
+  showTab(['chat', 'me', 'device', 'log'].includes(params.get('tab')) ? params.get('tab') : 'chat');
+  scrollChat(true);
+  mqtt.connect(S.cfg);
+  if (params.get('act')) quickSync(params);
 }
 
 boot();
+window.__companion = { S, mqtt }; // debugging / e2e introspection

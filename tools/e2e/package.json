@@ -1,0 +1,15 @@
+{
+  "name": "companion-e2e",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end harness: aedes broker + mock M5StickS3 device + puppeteer-driven PWA (docs/07-companion-protocol.md)",
+  "scripts": {
+    "test": "node unit.mjs && node run.mjs"
+  },
+  "dependencies": {
+    "aedes": "1.2.0",
+    "mqtt": "5.15.2",
+    "puppeteer-core": "25.16.0",
+    "ws": "8.18.3"
+  }
+}

@@ -154,6 +154,8 @@ PWA：retained 的旧 `status` 也会立即收到，用 `ts` 与 `online` 判断
 
 补拉：手机发 `log/req`：`{ "since_seq": 1200 }` → 设备从 `since_seq+1` 起按 seq 升序，
 每批 ≤ 20 条发到 `log`：`{ "events": [ ... ], "upto": 1220, "more": true }`；`more:false` 为最后一批。
+设备对一次请求**连续发完所有批次**（无需手机逐批确认）；因上行是 QoS0 可能丢批，手机若在 `more:true` 后约 2 s
+没等到下一批，会用 `since_seq = upto` 重新请求，设备照常处理即可。没有新事件时可回 `{ "events": [], "upto": <当前 seq>, "more": false }`（可选，手机不依赖）。
 设备只保留最近的环形窗口，早于窗口的不再返回。手机按 `seq` 去重并本地持久化（IndexedDB/localStorage）。
 
 ## 7. 一次性指令（`cmd`）

@@ -2,124 +2,197 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
-  <meta name="theme-color" content="#1a1a2e" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#f6eee6" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#101418" media="(prefers-color-scheme: dark)" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="WuffPet" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="小分身" />
   <link rel="manifest" href="manifest.webmanifest" />
-  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
-  <link rel="apple-touch-icon" href="icons/icon-192.svg" />
+  <link rel="icon" type="image/png" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <link rel="stylesheet" href="style.css" />
-  <title>WuffPet 控制台</title>
+  <link rel="stylesheet" href="avatar/avatar.css" />
+  <title>小分身</title>
+  <!-- mqtt.js, pinned; mqtt-client.js uses window.mqtt -->
+  <script src="https://unpkg.com/mqtt@5.15.2/dist/mqtt.min.js"></script>
 </head>
 <body>
-  <!-- mqtt.js from CDN; used by mqtt-client.js via window.mqtt -->
-  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <header class="topbar">
+    <div class="av av-idle av-mini" aria-hidden="true"></div>
+    <div class="topbar-title">
+      <strong id="title-name">小分身</strong>
+      <span id="peer-pill" class="pill pill-off"><i></i><span id="peer-text">设备离线</span></span>
+    </div>
+    <span id="conn-dot" class="conn-dot" title="未连接"></span>
+    <button id="btn-settings" class="icon-btn" aria-label="设置">⚙</button>
+  </header>
 
-  <!-- ============== 配置页 ============== -->
-  <section id="page-config" class="page" hidden>
-    <header class="page-header">
-      <h1>狗狗连接配置</h1>
-    </header>
-    <form id="form-config" class="card">
-      <label>
-        <span>MQTT Broker (wss://)</span>
-        <input type="text" id="cfg-broker" placeholder="wss://xxx.s1.eu.hivemq.cloud:8884/mqtt" required />
-      </label>
-      <label>
-        <span>用户名</span>
-        <input type="text" id="cfg-username" autocomplete="username" />
-      </label>
-      <label>
-        <span>密码</span>
-        <input type="password" id="cfg-password" autocomplete="current-password" />
-      </label>
-      <label>
-        <span>Pet ID</span>
-        <input type="text" id="cfg-petid" placeholder="puppy01" value="puppy01" required />
-      </label>
-      <div class="row gap">
-        <button type="submit" class="primary">连接</button>
-        <button type="button" id="btn-config-cancel" class="ghost">取消</button>
-      </div>
-      <p class="hint">数据只存在本机 localStorage 里。HTTPS / localhost 才能用麦克风。</p>
-    </form>
-  </section>
+  <div id="miss-banner" class="miss-banner" hidden>
+    <span class="miss-heart">💗</span>
+    <span class="miss-text"><b id="miss-title">她在想你</b><small id="miss-time"></small></span>
+    <button id="btn-miss-back" class="btn btn-miss">我也想你</button>
+    <button id="btn-miss-close" class="icon-btn" aria-label="关闭">×</button>
+  </div>
 
-  <!-- ============== 主页 ============== -->
-  <section id="page-main" class="page" hidden>
-    <header class="status-bar">
-      <span id="conn-dot" class="dot dot-off" title="连接状态"></span>
-      <span id="conn-text">未连接</span>
-      <span class="spacer"></span>
-      <span id="battery" class="badge">🔋 --</span>
-      <span id="rssi" class="badge">📶 --</span>
-      <span id="heartbeat" class="badge" title="最后心跳">⏱ --</span>
-      <button id="btn-settings" class="icon-btn" title="设置">⚙</button>
-    </header>
-
-    <main class="main-wrap">
-      <div id="offline-banner" class="offline-banner" hidden>
-        狗狗已离线，语音和指令暂不可用。文字消息会在它上线后送达。
-      </div>
-
-      <section class="card dog-card">
-        <div id="dog-emoji" class="dog-emoji">🐶</div>
-        <div id="dog-state" class="dog-state">idle</div>
-        <div id="dog-state-cn" class="dog-state-cn">发呆中…</div>
-      </section>
-
-      <section class="card">
-        <h2>语音对讲</h2>
-        <div class="voice-row">
-          <button id="btn-ptt" class="ptt">
-            <span class="ptt-label">按住说话</span>
-          </button>
+  <main id="main">
+    <!-- ===== 聊天 ===== -->
+    <section id="page-chat" class="page page-chat" data-page="chat">
+      <div id="chat-list" class="chat-list">
+        <div class="chat-empty" id="chat-empty">
+          <div class="av av-wag"></div>
+          <p>和小分身说点什么吧～<br><small>文字、语音都会出现在她的设备上</small></p>
         </div>
-        <div class="meters">
-          <label>麦克风</label>
-          <div class="meter"><div id="meter-mic" class="meter-fill"></div></div>
-          <label>狗的声音</label>
-          <div class="meter"><div id="meter-spk" class="meter-fill spk"></div></div>
+      </div>
+      <div class="composer">
+        <div id="sched-row" class="sched-row" hidden>
+          <span>⏰ 定时送达</span>
+          <input type="datetime-local" id="sched-input" />
+          <button type="button" id="sched-clear" class="btn btn-ghost btn-sm">取消定时</button>
         </div>
-        <p id="voice-hint" class="hint">第一次说话前请点击页面任意位置以激活音频。</p>
-      </section>
-
-      <section class="card">
-        <h2>给狗发消息</h2>
-        <form id="form-msg" class="row gap">
-          <input type="text" id="msg-input" maxlength="120" placeholder="想对她说的话…" />
-          <button type="submit" class="primary">发送</button>
+        <form id="chat-form" class="composer-row">
+          <button type="button" id="btn-mode" class="icon-btn round" aria-label="切换语音">🎤</button>
+          <input id="chat-input" type="text" maxlength="200" placeholder="想对她说的话…" autocomplete="off" enterkeyhint="send" />
+          <button type="button" id="btn-hold" class="hold-btn" hidden>按住 说话</button>
+          <button type="button" id="btn-sched" class="icon-btn round" aria-label="定时发送">⏰</button>
+          <button type="submit" id="btn-send" class="btn btn-primary">发送</button>
         </form>
-        <div class="cmd-grid">
-          <button class="cmd-btn" data-cmd="celebrate">🎉<br>庆祝</button>
-          <button class="cmd-btn" data-cmd="heart">💕<br>爱心</button>
-          <button class="cmd-btn" data-cmd="play">🎾<br>玩耍</button>
-          <button class="cmd-btn" data-cmd="sleep">💤<br>睡觉</button>
+      </div>
+      <div id="rec-overlay" class="rec-overlay" hidden>
+        <div class="rec-card">
+          <div class="av av-headphone"></div>
+          <div class="rec-meter"><i id="rec-level"></i></div>
+          <b id="rec-time">0″</b>
+          <small id="rec-hint">松开发送 · 上滑取消</small>
         </div>
-      </section>
+      </div>
+    </section>
 
-      <section class="card">
-        <h2>狗狗说</h2>
-        <ul id="msg-list" class="msg-list">
-          <li class="empty">还没收到狗狗的消息</li>
-        </ul>
-      </section>
+    <!-- ===== 我的状态 ===== -->
+    <section id="page-me" class="page" data-page="me" hidden>
+      <div class="card now-card">
+        <div id="now-av" class="av av-idle"></div>
+        <div class="now-text">
+          <small>她的设备上，你现在是</small>
+          <b id="now-label">自由模式</b>
+          <span id="now-remain" class="muted">分身在自己生活</span>
+        </div>
+        <button id="btn-free-now" class="btn btn-ghost btn-sm" hidden>结束</button>
+      </div>
+      <div class="card">
+        <div class="card-h">持续多久</div>
+        <div id="dur-chips" class="chips">
+          <button class="chip on" data-dur="">默认</button>
+          <button class="chip" data-dur="15">15 分</button>
+          <button class="chip" data-dur="30">30 分</button>
+          <button class="chip" data-dur="60">1 小时</button>
+          <button class="chip" data-dur="120">2 小时</button>
+          <button class="chip" data-dur="240">4 小时</button>
+          <button class="chip" data-dur="0">手动结束</button>
+        </div>
+      </div>
+      <div id="act-grid" class="act-grid"></div>
+      <button id="btn-free" class="btn btn-free">🍃 自由模式<small>让分身自己生活</small></button>
+      <p class="hint">也可以用快捷指令打开 <code>?act=eat</code> 自动同步，见 README。</p>
+    </section>
 
-      <footer class="footer">
-        <small>WuffPet · 给最想她的你</small>
-      </footer>
-    </main>
-  </section>
+    <!-- ===== 设备 ===== -->
+    <section id="page-device" class="page" data-page="device" hidden>
+      <div class="card dev-hero">
+        <div class="screen"><div id="dev-av" class="av av-idle av-big"></div></div>
+        <div class="dev-hero-info">
+          <span id="dev-online" class="pill pill-off"><i></i><span>离线</span></span>
+          <b id="dev-anim">--</b>
+          <small id="dev-hb" class="muted">还没收到心跳</small>
+        </div>
+      </div>
+      <div class="stat-grid">
+        <div class="tile"><small>电量</small><b id="dev-batt">--</b></div>
+        <div class="tile"><small>信号</small><b id="dev-rssi">--</b></div>
+        <div class="tile"><small>未读</small><b id="dev-unread">--</b></div>
+        <div class="tile"><small>最后互动</small><b id="dev-last">--</b></div>
+      </div>
+      <div class="card">
+        <div class="card-h">分身状态</div>
+        <div id="dev-stats" class="bars"></div>
+      </div>
+      <div class="card">
+        <div class="card-h">逗逗她</div>
+        <div class="action-row">
+          <button class="btn btn-act" data-cmd="poke" id="btn-poke">👉<span>拍一拍</span></button>
+          <button class="btn btn-act" data-cmd="heart">💗<span>比心</span></button>
+          <button class="btn btn-act" data-cmd="celebrate">🎉<span>庆祝</span></button>
+        </div>
+        <label class="vol-row">🔈 <input type="range" id="dev-vol" min="0" max="255" step="5" value="160" /> 🔊</label>
+      </div>
+      <p id="dev-meta" class="hint"></p>
+    </section>
+
+    <!-- ===== 记录 ===== -->
+    <section id="page-log" class="page" data-page="log" hidden>
+      <div class="seg">
+        <button class="seg-btn on" data-seg="timeline">互动记录</button>
+        <button class="seg-btn" data-seg="report">周报</button>
+      </div>
+      <div id="seg-timeline">
+        <div class="sync-row"><small id="log-sync" class="muted">未同步</small><button id="btn-log-sync" class="btn btn-ghost btn-sm">同步</button></div>
+        <ol id="timeline" class="timeline"></ol>
+      </div>
+      <div id="seg-report" hidden>
+        <div class="card summary-card"><div class="av av-happy"></div><p id="report-summary"></p></div>
+        <div class="card">
+          <div class="card-h">每天互动 <small id="report-total" class="muted"></small></div>
+          <div id="report-chart" class="chart"></div>
+        </div>
+        <div class="card">
+          <div class="card-h">按类型</div>
+          <ul id="report-types" class="type-list"></ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar">
+    <button class="tab on" data-tab="chat"><span>💬</span>聊天<i id="badge-chat" class="badge" hidden></i></button>
+    <button class="tab" data-tab="me"><span>🙋</span>我的状态</button>
+    <button class="tab" data-tab="device"><span>📟</span>设备</button>
+    <button class="tab" data-tab="log"><span>📜</span>记录<i id="badge-log" class="badge" hidden></i></button>
+  </nav>
+
+  <!-- ===== 设置 ===== -->
+  <dialog id="config" class="sheet">
+    <form id="config-form" method="dialog">
+      <h2>连接设置</h2>
+      <p id="config-note" class="hint" hidden></p>
+      <label><span>MQTT Broker（wss://）</span><input id="cfg-broker" type="url" placeholder="wss://xxx.s1.eu.hivemq.cloud:8884/mqtt" required /></label>
+      <label><span>用户名</span><input id="cfg-user" autocomplete="username" /></label>
+      <label><span>密码</span><input id="cfg-pass" type="password" autocomplete="current-password" /></label>
+      <label><span>PET_ID（与固件一致）</span><input id="cfg-pet" required value="puppy01" /></label>
+      <label><span>怎么称呼对方</span>
+        <select id="cfg-who"><option>她</option><option>他</option><option>TA</option></select>
+      </label>
+      <div class="row">
+        <button type="button" id="cfg-cancel" class="btn btn-ghost">取消</button>
+        <button type="submit" class="btn btn-primary">保存并连接</button>
+      </div>
+      <p class="hint">配置只保存在本机。录音需要 HTTPS 或 localhost。</p>
+    </form>
+  </dialog>
+
+  <div id="quick" class="quick" hidden>
+    <div class="quick-card">
+      <div id="quick-av" class="av av-idle av-big"></div>
+      <b id="quick-title">正在同步…</b>
+      <small id="quick-sub"></small>
+    </div>
+  </div>
+  <div id="toast" class="toast" hidden></div>
 
   <script type="module" src="app.js"></script>
   <script>
-    // service worker registration (best-effort)
     if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js').catch((e) => console.warn('sw reg fail', e));
-      });
+      addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
     }
   </script>
 </body>

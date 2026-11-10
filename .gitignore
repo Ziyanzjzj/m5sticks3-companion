@@ -21,3 +21,7 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# Node (tools/e2e)
+node_modules/
+tools/e2e/out/
