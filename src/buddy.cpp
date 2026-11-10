@@ -18,8 +18,8 @@
 // Canvas defined in buddy_common.cpp.
 extern M5Canvas g_buddy_canvas;
 
-// Per-species animation functions exported by src/buddies/dog.cpp.
-namespace dog {
+// Per-species animation functions (src/buddies/avatar.cpp; dog.cpp is the ASCII alternative).
+namespace avatar {  // species: swap to dog:: for the ASCII puppy
 void doSleep(uint32_t t);
 void doIdle(uint32_t t);
 void doBusy(uint32_t t);
@@ -27,7 +27,7 @@ void doAttention(uint32_t t);
 void doCelebrate(uint32_t t);
 void doDizzy(uint32_t t);
 void doHeart(uint32_t t);
-}  // namespace dog
+}  // namespace avatar
 
 namespace buddy {
 
@@ -100,14 +100,14 @@ void draw_bottom_status() {
 
 void render_current_state(uint32_t t) {
   switch (g_state) {
-    case SLEEP:      dog::doSleep(t);      break;
-    case IDLE:       dog::doIdle(t);       break;
-    case BUSY:       dog::doBusy(t);       break;
-    case ATTENTION:  dog::doAttention(t);  break;
-    case CELEBRATE:  dog::doCelebrate(t);  break;
-    case DIZZY:      dog::doDizzy(t);      break;
-    case HEART:      dog::doHeart(t);      break;
-    default:         dog::doIdle(t);       break;
+    case SLEEP:      avatar::doSleep(t);      break;
+    case IDLE:       avatar::doIdle(t);       break;
+    case BUSY:       avatar::doBusy(t);       break;
+    case ATTENTION:  avatar::doAttention(t);  break;
+    case CELEBRATE:  avatar::doCelebrate(t);  break;
+    case DIZZY:      avatar::doDizzy(t);      break;
+    case HEART:      avatar::doHeart(t);      break;
+    default:         avatar::doIdle(t);       break;
   }
 }
 

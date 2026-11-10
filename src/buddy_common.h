@@ -1,8 +1,8 @@
 // Shared geometry, palette, and drawing helpers used by the buddy
 // renderer (src/buddy.cpp) and by each species file (src/buddies/*.cpp).
 //
-// Coordinate system: the buddy draws into a 240x135 M5Canvas (landscape,
-// matches M5.Display.setRotation(3) on the M5StickS3 ST7789 panel).
+// Coordinate system: the buddy draws into a 135x240 M5Canvas (portrait,
+// matches M5.Display.setRotation(0) on the M5StickS3 ST7789 panel).
 // Top 16 px is reserved for the show_message() overlay strip; bottom
 // 12 px is reserved for a status bar. The character art occupies the
 // middle ~107 px.
@@ -15,8 +15,8 @@
 
 // ──────────────── shared geometry ────────────────
 extern const int BUDDY_X_CENTER;   // horizontal center of art (pixels)
-extern const int BUDDY_CANVAS_W;   // canvas width (240 in landscape)
-extern const int BUDDY_CANVAS_H;   // canvas height (135 in landscape)
+extern const int BUDDY_CANVAS_W;   // canvas width (135 in portrait)
+extern const int BUDDY_CANVAS_H;   // canvas height (240 in portrait)
 extern const int BUDDY_Y_BASE;     // y of the first art row (top-left)
 extern const int BUDDY_Y_OVERLAY;  // y for particle/overlay glyphs
 extern const int BUDDY_CHAR_W;     // 6 px (default GFX font, size 1)

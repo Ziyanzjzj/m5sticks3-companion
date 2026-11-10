@@ -6,9 +6,9 @@
 // display each frame.
 //
 // Coordinate system (portrait, M5.Display.setRotation(0)):
-//   x: 0 .. 134  (135 px wide; ASCII art 12*6 = 72 px fits comfortably)
+//   x: 0 .. 134
 //   y: 0  ..  15   — top status / message strip
-//      16 .. 227   — buddy art (5 rows of 8 px = 40 px, vertically centered)
+//      16 .. 227   — buddy art
 //      228.. 239   — bottom status strip (battery, connection)
 
 #include "buddy_common.h"
@@ -17,7 +17,6 @@
 #include <string.h>
 
 // ──────────────── geometry ────────────────
-// Portrait orientation on the M5StickS3 1.14" panel.
 const int BUDDY_CANVAS_W = 135;
 const int BUDDY_CANVAS_H = 240;
 const int BUDDY_MSG_H    = 16;
@@ -26,7 +25,7 @@ const int BUDDY_CHAR_W   = 6;     // default GFX 5x7 font, 1 px spacing
 const int BUDDY_CHAR_H   = 8;
 // Art block: 5 rows * 12 chars. Centered horizontally; centered vertically
 // in the middle band (between top msg strip and bottom status strip).
-const int BUDDY_X_CENTER = BUDDY_CANVAS_W / 2;                  // 120
+const int BUDDY_X_CENTER = BUDDY_CANVAS_W / 2;                  // 67
 const int BUDDY_Y_BASE   = BUDDY_MSG_H +
     ((BUDDY_CANVAS_H - BUDDY_MSG_H - BUDDY_STATUS_H) - (5 * BUDDY_CHAR_H)) / 2;
 const int BUDDY_Y_OVERLAY = BUDDY_Y_BASE;  // particles drift around art top
