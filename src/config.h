@@ -1,43 +1,66 @@
 // Project-wide compile-time configuration.
-// Topic templates, intervals, buffer sizes. Anything credential-y lives in secrets.h.
+// Topic suffixes, intervals, buffer sizes, tuning knobs. Credentials live in secrets.h.
+// Contract: docs/07-companion-protocol.md
 #pragma once
 
-// ---------- MQTT topic layout (see docs/04-remote-comm.md) ----------
-// Full topic = "pet/" PET_ID "/" <suffix>
-// PET_ID comes from secrets.h so users can pick their own pet name.
+#define FW_VERSION "2.0.0"
+
+// ---------- MQTT topics (full topic = "pet/" PET_ID "/" <suffix>) ----------
 #define TOPIC_BASE_PREFIX        "pet/"
-
-// Subscribed (phone -> pet)
-#define TOPIC_SUFFIX_CMD         "cmd"
-#define TOPIC_SUFFIX_MSG_TO      "msg/to-pet"
-#define TOPIC_SUFFIX_AUDIO_TO    "audio/to-pet"
-
-// Published (pet -> phone)
-#define TOPIC_SUFFIX_STATE       "state"
-#define TOPIC_SUFFIX_STATUS      "status"
-#define TOPIC_SUFFIX_MSG_FROM    "msg/from-pet"
-#define TOPIC_SUFFIX_AUDIO_FROM  "audio/from-pet"
+// phone -> pet (subscribed QoS1)
+#define T_PRESENCE      "presence"
+#define T_INBOX_TO      "inbox/to-pet"
+#define T_VOICE_TO      "voice/to-pet"
+#define T_RECEIPT_TO    "receipt/to-pet"
+#define T_LOG_REQ       "log/req"
+#define T_CMD           "cmd"
+// pet -> phone
+#define T_ONLINE        "online"
+#define T_STATUS        "status"
+#define T_INBOX_FROM    "inbox/from-pet"
+#define T_VOICE_FROM    "voice/from-pet"
+#define T_RECEIPT       "receipt"
+#define T_EVENT         "event"
+#define T_LOG           "log"
 
 // ---------- Intervals ----------
-// Doubles as a heartbeat: the PWA marks the device offline if no `status`
-// arrives within 30 s, so we keep this comfortably below that window.
-#define NET_STATUS_PUBLISH_INTERVAL_MS    7000UL   // status JSON every 7 s
+// Doubles as heartbeat: PWA marks offline if no status within 30 s.
+#define NET_STATUS_PUBLISH_INTERVAL_MS    7000UL
 #define NET_WIFI_RECONNECT_MIN_MS         1000UL
-#define NET_WIFI_RECONNECT_MAX_MS        60000UL   // exponential backoff cap
+#define NET_WIFI_RECONNECT_MAX_MS        60000UL
 #define NET_MQTT_RECONNECT_MIN_MS         1000UL
 #define NET_MQTT_RECONNECT_MAX_MS        30000UL
-
-// ---------- Buffers ----------
-// PubSubClient buffer must hold the largest audio chunk we ever send/recv.
-// docs/06-pet-dog-design.md uses 1024 samples * 2 bytes + 8B header = 2056 B,
-// but allow headroom for retain backlog & overhead.
 #define NET_MQTT_BUFFER_SIZE             4096
 
-// ---------- Audio chunk header ('WUFF') ----------
-// Used by audio/to-pet and audio/from-pet payloads.
-// header (8 bytes): magic 'W','U','F','F' | sample_rate (u16 LE) | channels (u8) | bits (u8)
-#define AUDIO_CHUNK_MAGIC0  'W'
-#define AUDIO_CHUNK_MAGIC1  'U'
-#define AUDIO_CHUNK_MAGIC2  'F'
-#define AUDIO_CHUNK_MAGIC3  'F'
-#define AUDIO_CHUNK_HEADER_BYTES 8
+// ---------- Time ----------
+#define TZ_INFO          "CST-8"
+#define NTP_SERVER1      "ntp.aliyun.com"
+#define NTP_SERVER2      "pool.ntp.org"
+#define QUIET_START_HOUR 23
+#define QUIET_END_HOUR   8
+
+// ---------- Voice ----------
+#define VOICE_REC_SR         16000
+#define VOICE_MAX_MS         20000
+#define VOICE_MIN_MS         1000
+#define VOICE_BUDGET_BYTES   (900UL * 1024UL)   // LittleFS budget for stored incoming voice
+#define VOICE_ASM_TIMEOUT_MS 10000
+
+// ---------- UI ----------
+#define UI_HOLD_MS           600
+#define UI_DOUBLE_MS         300
+#define UI_PAGE_TIMEOUT_MS   20000
+#define UI_MENU_TIMEOUT_MS   5000
+#define UI_DIM_AFTER_MS      60000
+#define UI_BRIGHT            140
+#define UI_DIM               6
+#define UI_REMIND_EVERY_MS   30000
+#define UI_REMIND_MAX        3
+
+// ---------- Motion (calibration knobs, in g) ----------
+#define MOTION_POKE_G        1.4f
+#define MOTION_DIZZY_G       2.2f
+#define MOTION_DIZZY_MS      300
+#define MOTION_POKE_COOLDOWN 2000
+#define FACEDOWN_Z           -0.8f
+#define FACEDOWN_HOLD_MS     5000

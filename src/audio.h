@@ -70,5 +70,9 @@ bool is_playing();
 // Set speaker volume 0..255. Will be clamped to <=191 automatically when
 // the device is on battery (M5.Power.isCharging() == false).
 void set_volume(uint8_t v);
+uint8_t volume();
+
+// Short notification tone (M5.Speaker.tone on channel 1). No-op while recording.
+void beep(uint16_t freq = 2000, uint32_t ms = 120);
 
 }  // namespace audio
