@@ -88,9 +88,10 @@ static bool test_asm_out_of_order() {
   int i = va.ready(104, 10000);
   CHECK(i == 0);
   bool partial = true;
-  auto pcm = va.slots[i].finish(partial);
+  size_t n = va.slots[i].finish(partial);
+  const int16_t* pcm = va.slots[i].buf.get();
   CHECK(!partial);
-  CHECK(pcm.size() == 4 * 1024 + 100);
+  CHECK(n == 4 * 1024 + 100);
   CHECK(pcm[0] == 1 && pcm[1024] == 2 && pcm[2048] == 3 && pcm[4096] == 5);
   va.drop(i);
   CHECK(va.slots.empty());
@@ -105,24 +106,87 @@ static bool test_asm_partial_timeout() {
   CHECK(va.ready(9000, 10000) == -1);
   CHECK(va.ready(10020, 10000) == 0);            // 10 s after last chunk
   bool partial = false;
-  auto pcm = va.slots[0].finish(partial);
+  size_t n = va.slots[0].finish(partial);
+  const int16_t* pcm = va.slots[0].buf.get();
   CHECK(partial);
-  CHECK(pcm.size() == 5 * 1024);                 // gaps silence-filled
+  CHECK(n == 5 * 1024);                          // gaps silence-filled
   CHECK(pcm[0] == 7 && pcm[1024] == 0 && pcm[3 * 1024] == 8 && pcm[4 * 1024] == 0);
   // meta-only assembly times out to all-silence partial
   VoiceAssembler vb;
   vb.get("p_v3", 0).meta(300, 8000, 3, 1, 0, 0);
   CHECK(vb.ready(10000, 10000) == 0);
-  auto s = vb.slots[0].finish(partial);
-  CHECK(partial && s.size() == 3 * 1024);
+  CHECK(vb.slots[0].finish(partial) == 3 * 1024 && partial);
   // chunks complete but meta missing: completes only on timeout
   VoiceAssembler vc;
   CHECK(feed(vc.get("p_v4", 0), frame("p_v4", 0, 1, 50, 1), 0));
   CHECK(vc.ready(5000, 10000) == -1);
   CHECK(vc.ready(10000, 10000) == 0);
   CHECK(!vc.slots[0].has_meta);
-  auto c = vc.slots[0].finish(partial);
-  CHECK(!partial && c.size() == 50);
+  CHECK(vc.slots[0].finish(partial) == 50 && !partial);
+  return true;
+}
+
+static bool test_asm_small_chunks_and_limits() {
+  // sender using 512-sample chunks: compaction must be gap-free
+  VoiceAssembler va;
+  for (int s = 0; s < 4; s++) CHECK(feed(va.get("p_s", 0), frame("p_s", 3 - s, 4, 512, (int16_t)(10 + 3 - s)), 0));
+  va.get("p_s", 0).meta(256, 8000, 4, 1, 0, 0);
+  bool partial;
+  size_t n = va.slots[0].finish(partial);
+  const int16_t* p = va.slots[0].buf.get();
+  CHECK(!partial && n == 2048 && p[0] == 10 && p[511] == 10 && p[512] == 11 && p[1536] == 13 && p[2047] == 13);
+  // missing middle 512-chunk -> 512 zeros, not 1024
+  VoiceAssembler vb;
+  for (int s : {0, 2}) CHECK(feed(vb.get("p_t", 0), frame("p_t", s, 3, 512, 5), 0));
+  n = vb.slots[0].finish(partial);
+  CHECK(partial && n == 1536 && vb.slots[0].buf[512] == 0 && vb.slots[0].buf[1024] == 5);
+  // invalid sample rates are rejected (sr=0 used to reach a division)
+  std::vector<int16_t> pcm(16, 1);
+  std::vector<uint8_t> b(36 + 32);
+  Wuf2 w;
+  for (uint16_t sr : {0, 1, 44100, 22050}) {
+    wuf2_build(b.data(), b.size(), sr, 0, 1, "p_x", pcm.data(), 16);
+    CHECK(!wuf2_parse(b.data(), b.size(), w));
+  }
+  wuf2_build(b.data(), b.size(), 16000, 0, 1, "p_x", pcm.data(), 16);
+  CHECK(wuf2_parse(b.data(), b.size(), w) && w.sr == 16000);
+  // meta with bogus sr keeps the 8 kHz default; absurd chunk count rejected
+  VoiceAsm a;
+  a.meta(1000, 0, 5, 1, 0, 0);
+  CHECK(a.sr == 8000 && a.total == 5);
+  VoiceAsm big;
+  big.meta(1000, 8000, VOICE_MAX_CHUNKS + 1, 1, 0, 0);
+  CHECK(big.total == 0 && !big.buf);
+  return true;
+}
+
+static bool test_millis_wrap() {
+  // assembly timeout across the 32-bit millis wrap
+  VoiceAssembler va;
+  uint32_t t = 0xFFFFF000u;
+  va.get("p_w", t).meta(100, 8000, 2, 1, 0, t);
+  CHECK(va.ready(t + 5000, 10000) == -1);        // wrapped, 5 s later
+  CHECK(va.ready(t + 10000, 10000) == 0);
+  // poke cooldown across the wrap, and with a large uptime (> 2^31 ms)
+  for (uint32_t base : {0xFFFFFF00u, 0x90000000u}) {
+    MotionFsm m(1.4f, 2.2f, 300, 2000);
+    int pokes = 0;
+    uint32_t now = base;
+    for (int rep = 0; rep < 2; rep++) {
+      for (int k = 0; k < 20; k++, now += 5) m.update(now, 1.8f);
+      for (int k = 0; k < 60; k++, now += 5) pokes += m.update(now, 1.0f) == M_POKE;
+    }
+    CHECK(pokes == 1);                            // second tap inside 2 s cooldown
+    now += 2500;
+    for (int k = 0; k < 20; k++, now += 5) m.update(now, 1.8f);
+    for (int k = 0; k < 60; k++, now += 5) pokes += m.update(now, 1.0f) == M_POKE;
+    CHECK(pokes == 2);
+  }
+  // button hold/double across the wrap
+  BtnFsm b;
+  uint32_t s = 0xFFFFFF80u;
+  b.update(true, s, true, 600, 300);
+  CHECK(b.update(true, s + 600, true, 600, 300) == B_HOLD);
   return true;
 }
 
@@ -325,6 +389,8 @@ int main() {
   RUN(test_wuf2_parse);
   RUN(test_asm_out_of_order);
   RUN(test_asm_partial_timeout);
+  RUN(test_asm_small_chunks_and_limits);
+  RUN(test_millis_wrap);
   RUN(test_asm_eviction);
   RUN(test_event_ring);
   RUN(test_event_json);

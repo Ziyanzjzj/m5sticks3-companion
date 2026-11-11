@@ -72,7 +72,7 @@ void tickWifi() {
     return;
   }
   const uint32_t now = millis();
-  if (now < g_wifi_next_try) return;
+  if ((int32_t)(now - g_wifi_next_try) < 0) return;
   if (!g_wifi_started) {
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
@@ -95,7 +95,7 @@ void tickMqtt() {
     return;
   }
   const uint32_t now = millis();
-  if (now < g_mqtt_next_try) return;
+  if ((int32_t)(now - g_mqtt_next_try) < 0) return;
 
   char cid[48], will[kTopicBufLen];
   snprintf(cid, sizeof cid, "pet-%s", PET_ID);
@@ -191,6 +191,8 @@ void tickBridge() {
 }  // namespace
 
 void begin() {
+  g_tls.setHandshakeTimeout(10);   // s: bound TLS connect so the UI never freezes long
+  g_tls.setTimeout(10);            // s: socket read/write
   g_tls.setInsecure();   // ponytail: no cert pinning; add setCACert(ISRG root) when it matters
   g_mqtt.setServer(MQTT_HOST, MQTT_PORT);
   g_mqtt.setBufferSize(NET_MQTT_BUFFER_SIZE);
@@ -249,7 +251,12 @@ bool publish(const char* suffix, const uint8_t* data, size_t len, bool retain) {
 #endif
 
 void post(const char* suffix, const std::string& payload, bool retain) {
-  if (g_outbox.size() >= kOutboxMax) g_outbox.pop_front();   // events are re-fetchable via log/req
+  if (g_outbox.size() >= kOutboxMax) {
+    // drop the oldest event first: events are re-fetchable via log/req, receipts are not
+    auto it = g_outbox.begin();
+    while (it != g_outbox.end() && strcmp(it->suffix, T_EVENT)) ++it;
+    g_outbox.erase(it != g_outbox.end() ? it : g_outbox.begin());
+  }
   g_outbox.push_back({suffix, payload, retain});
 }
 

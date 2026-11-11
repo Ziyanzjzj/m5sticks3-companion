@@ -2,6 +2,7 @@
 #include "core.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 namespace core {
 
@@ -47,6 +48,7 @@ bool wuf2_parse(const uint8_t* p, size_t len, Wuf2& w) {
   memcpy(w.id, p + 12, 24); w.id[24] = 0;
   w.pcm = p + WUF2_HDR;
   w.n = (len - WUF2_HDR) / 2;
+  if (!valid_sr(w.sr)) return false;
   if (w.ch != 1 || w.bits != 16 || w.total == 0 || w.seq >= w.total) return false;
   if (w.n > WUF2_MAX_SAMPLES || !valid_id(w.id)) return false;
   return true;
@@ -65,36 +67,52 @@ size_t wuf2_build(uint8_t* o, size_t cap, uint16_t sr, uint16_t seq, uint16_t to
   return len;
 }
 
+void* (*big_alloc)(size_t) = malloc;
+void BigFree::operator()(void* p) const { free(p); }
+
+bool VoiceAsm::alloc(uint16_t t) {
+  if (total || !t || t > VOICE_MAX_CHUNKS) return total > 0;
+  buf.reset((int16_t*)big_alloc((size_t)t * WUF2_MAX_SAMPLES * 2));
+  if (!buf) { oom = true; return false; }
+  total = t;
+  len.assign(t, 0xFFFF);
+  return true;
+}
+
 void VoiceAsm::meta(uint32_t dur, uint16_t sr_, uint16_t chunks_, uint32_t ts_,
                     uint32_t show_at_, uint32_t now) {
-  has_meta = true; dur_ms = dur; sr = sr_ ? sr_ : 8000; ts = ts_; show_at = show_at_;
-  if (chunks_ && !total) { total = chunks_; chunks.resize(total); got.resize(total, false); }
+  has_meta = true; dur_ms = dur; ts = ts_; show_at = show_at_;
+  if (valid_sr(sr_)) sr = sr_;
+  alloc(chunks_);
   last_ms = now;
 }
 
 void VoiceAsm::chunk(const Wuf2& w, uint32_t now) {
   last_ms = now;
-  if (!total) { total = w.total; chunks.resize(total); got.resize(total, false); }
-  if (!has_meta) sr = w.sr;
-  if (w.seq >= total || got[w.seq]) return;
-  std::vector<int16_t>& c = chunks[w.seq];
-  c.resize(w.n);
-  for (size_t i = 0; i < w.n; i++) c[i] = (int16_t)rd16(w.pcm + i * 2);
-  got[w.seq] = true;
+  if (!alloc(w.total)) return;
+  if (!has_meta) sr = w.sr;               // wuf2_parse guarantees a valid rate
+  if (w.seq >= total || len[w.seq] != 0xFFFF) return;
+  int16_t* d = buf.get() + (size_t)w.seq * WUF2_MAX_SAMPLES;
+  for (size_t i = 0; i < w.n; i++) d[i] = (int16_t)rd16(w.pcm + i * 2);
+  len[w.seq] = (uint16_t)w.n;
   n_got++;
 }
 
-std::vector<int16_t> VoiceAsm::finish(bool& partial) const {
-  size_t typ = 0;  // typical chunk size: largest seen
-  for (size_t i = 0; i < chunks.size(); i++) if (got[i] && chunks[i].size() > typ) typ = chunks[i].size();
-  if (!typ) typ = WUF2_MAX_SAMPLES;
+size_t VoiceAsm::finish(bool& partial) {
   partial = !(total > 0 && n_got >= total);
-  std::vector<int16_t> out;
-  for (size_t i = 0; i < chunks.size(); i++) {
-    if (got[i]) out.insert(out.end(), chunks[i].begin(), chunks[i].end());
-    else out.insert(out.end(), typ, 0);
+  if (!buf) return 0;
+  size_t typ = 0;  // typical chunk size: largest seen
+  for (uint16_t l : len) if (l != 0xFFFF && l > typ) typ = l;
+  if (!typ) typ = WUF2_MAX_SAMPLES;
+  // write position never passes the next slot start (typ <= 1024), so an
+  // in-place forward compaction is safe
+  size_t w = 0;
+  for (size_t i = 0; i < total; i++) {
+    int16_t* src = buf.get() + i * WUF2_MAX_SAMPLES;
+    if (len[i] != 0xFFFF) { memmove(buf.get() + w, src, len[i] * 2); w += len[i]; }
+    else { memset(buf.get() + w, 0, typ * 2); w += typ; }
   }
-  return out;
+  return w;
 }
 
 VoiceAsm& VoiceAssembler::get(const char* id, uint32_t now) {
@@ -285,7 +303,8 @@ MotionEv MotionFsm::update(uint32_t now, float g) {
   }
   if (active && now - t_last_high > 150) {   // episode over
     active = false;
-    if (!fired && t_last_high - t_start < dizzy_ms && now >= t_cool) {
+    if (!fired && t_last_high - t_start < dizzy_ms && (!cooling || (int32_t)(now - t_cool) >= 0)) {
+      cooling = true;
       t_cool = now + cooldown_ms;
       return M_POKE;
     }

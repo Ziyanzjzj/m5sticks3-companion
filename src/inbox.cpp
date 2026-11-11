@@ -75,7 +75,7 @@ void on_inbox(const uint8_t* p, size_t n) {
   uint32_t show_at = d["show_at"] | 0u;
   if (!strcmp(type, "voice")) {
     uint16_t chunks = d["chunks"] | 0;
-    if (chunks > 400) return;
+    if (chunks > core::VOICE_MAX_CHUNKS) return;
     g_asm.get(id, millis()).meta(d["dur_ms"] | 0u, d["sr"] | 8000, chunks, ts, show_at, millis());
     return;
   }
@@ -97,7 +97,7 @@ void on_inbox(const uint8_t* p, size_t n) {
 
 void on_voice(const uint8_t* p, size_t n) {
   core::Wuf2 w;
-  if (!core::wuf2_parse(p, n, w) || w.total > 400) return;
+  if (!core::wuf2_parse(p, n, w) || w.total > core::VOICE_MAX_CHUNKS) return;
   if (store::find(w.id)) return;                                // late duplicate
   g_asm.get(w.id, millis()).chunk(w, millis());
 }
@@ -117,23 +117,27 @@ void on_receipt(const uint8_t* p, size_t n) {
 void finish_voice(uint32_t now) {
   int i = g_asm.ready(now, VOICE_ASM_TIMEOUT_MS);
   if (i < 0) return;
-  const core::VoiceAsm& a = g_asm.slots[i];
+  core::VoiceAsm& a = g_asm.slots[i];
   bool partial = false;
-  std::vector<int16_t> pcm = a.finish(partial);
+  size_t n = a.finish(partial);          // compacts in place, no copy
   store::Msg m = {};
   strncpy(m.id, a.id.c_str(), sizeof m.id - 1);
   m.type = store::T_VOICE;
-  m.sr = a.sr;
+  m.sr = core::valid_sr(a.sr) ? a.sr : 8000;
   m.ts = a.has_meta && a.ts ? a.ts : pet::now_ts();
   m.show_at = a.has_meta ? a.show_at : 0;
-  m.dur_ms = (uint32_t)((uint64_t)pcm.size() * 1000 / m.sr);
+  m.dur_ms = (uint32_t)((uint64_t)n * 1000 / m.sr);
   if (partial) m.flags |= store::F_PARTIAL;
-  Serial.printf("[inbox] voice %s done: %u/%u chunks, %u ms%s\n", m.id, a.n_got, a.total,
-                (unsigned)m.dur_ms, partial ? " PARTIAL" : "");
+  Serial.printf("[inbox] voice %s done: %u/%u chunks, %u ms%s%s\n", m.id, a.n_got, a.total,
+                (unsigned)m.dur_ms, partial ? " PARTIAL" : "", a.oom ? " OOM" : "");
+  bool ok = n && store::voice_write(m, a.buf.get(), n);
   g_asm.drop(i);
-  if (pcm.empty() || !store::voice_write(m, pcm.data(), pcm.size())) {
+  if (!ok) {
+    // still acknowledge (contract has no failure receipt); show a placeholder
     Serial.println("[inbox] voice store failed");
-    return;
+    m.type = store::T_TEXT;
+    m.flags |= store::F_PARTIAL;
+    strcpy(m.text, "[语音存储失败]");
   }
   accept(m);
 }
@@ -208,6 +212,7 @@ store::Msg* add_sent(const char* id, uint8_t type, const char* text, uint32_t du
 
 // ---------- public ----------
 void begin() {
+  core::big_alloc = ps_malloc;   // voice assembly buffers live in PSRAM
   g_rec = (int16_t*)ps_malloc(REC_CAP * sizeof(int16_t));
   audio::on_record_chunk([](const int16_t* pcm, size_t n) {
     if (!g_rec_on.load() || !g_rec) return;

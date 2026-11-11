@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <string>
 #include <vector>
+#include <memory>
 
 namespace core {
 
@@ -38,26 +39,37 @@ bool wuf2_parse(const uint8_t* p, size_t len, Wuf2& out);
 size_t wuf2_build(uint8_t* out, size_t cap, uint16_t sr, uint16_t seq,
                   uint16_t total, const char* id, const int16_t* pcm, size_t n);
 
-// Reassembles one voice message from meta + out-of-order chunks (§3.2).
+// Big-buffer allocator for voice assembly (device: PSRAM). Defaults to malloc.
+extern void* (*big_alloc)(size_t);
+struct BigFree { void operator()(void* p) const; };
+
+constexpr uint16_t VOICE_MAX_CHUNKS = 320;   // 20 s @ 16 kHz = 313
+inline bool valid_sr(uint32_t sr) { return sr == 8000 || sr == 16000; }
+
+// Reassembles one voice message from meta + out-of-order chunks (§3.2) into
+// one buffer of total*1024 samples (slot per seq); finish() compacts in place.
 struct VoiceAsm {
   std::string id;
   bool has_meta = false;
   uint32_t dur_ms = 0, ts = 0, show_at = 0;
   uint16_t sr = 8000, total = 0;
-  std::vector<std::vector<int16_t>> chunks;
-  std::vector<bool> got;
+  std::unique_ptr<int16_t[], BigFree> buf;
+  std::vector<uint16_t> len;   // samples per seq; 0xFFFF = missing
   uint16_t n_got = 0;
   uint32_t last_ms = 0;
+  bool oom = false;
 
   void meta(uint32_t dur, uint16_t sr_, uint16_t chunks_, uint32_t ts_, uint32_t show_at_, uint32_t now);
   void chunk(const Wuf2& w, uint32_t now);  // duplicates ignored
   bool complete() const { return has_meta && total > 0 && n_got >= total; }
   bool timed_out(uint32_t now, uint32_t timeout_ms) const { return now - last_ms >= timeout_ms; }
-  // Concatenate in seq order, missing chunks -> silence of the typical chunk size.
-  std::vector<int16_t> finish(bool& partial) const;
+  // Concatenate in seq order (in place), missing chunks -> silence of the
+  // typical chunk size. Returns sample count; data at buf.get(). Call once.
+  size_t finish(bool& partial);
+ private:
+  bool alloc(uint16_t t);
 };
 
-// Holds a few concurrent assemblies keyed by id.
 struct VoiceAssembler {
   static constexpr size_t MAX = 3;
   std::vector<VoiceAsm> slots;
@@ -139,7 +151,7 @@ struct BtnFsm {
 enum MotionEv : uint8_t { M_NONE, M_POKE, M_DIZZY };
 struct MotionFsm {
   float poke_g, dizzy_g; uint32_t dizzy_ms, cooldown_ms;
-  bool active = false, fired = false;
+  bool active = false, fired = false, cooling = false;
   uint32_t t_start = 0, t_last_high = 0, hi_start = 0, t_cool = 0;
   float peak = 0;
   MotionFsm(float p = 1.4f, float d = 2.2f, uint32_t dm = 300, uint32_t cd = 2000)
