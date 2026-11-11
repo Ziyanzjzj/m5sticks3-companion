@@ -4,7 +4,8 @@
   "type": "module",
   "description": "End-to-end harness: aedes broker + mock M5StickS3 device + puppeteer-driven PWA (docs/07-companion-protocol.md)",
   "scripts": {
-    "test": "node unit.mjs && node run.mjs"
+    "test": "node unit.mjs && node run.mjs",
+    "test:device": "node device.mjs"
   },
   "dependencies": {
     "aedes": "1.2.0",
