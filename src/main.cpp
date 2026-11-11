@@ -35,5 +35,6 @@ void loop() {
   pet::tick();
   inbox::tick();
   ui::tick();
-  delay(2);
+  // idle & dimmed: nap longer (MQTT keepalive/audio unaffected; audio has its own task)
+  delay(ui::dimmed() && !audio::is_playing() && !inbox::recording() && !inbox::sending() ? 20 : 2);
 }

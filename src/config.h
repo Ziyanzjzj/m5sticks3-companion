@@ -52,6 +52,7 @@
 #define UI_PAGE_TIMEOUT_MS   20000
 #define UI_MENU_TIMEOUT_MS   5000
 #define UI_DIM_AFTER_MS      60000
+#define UI_DIM_UNREAD_MS     300000   // dim even with unread after 5 min (power)
 #define UI_BRIGHT            140
 #define UI_DIM               6
 #define UI_REMIND_EVERY_MS   30000

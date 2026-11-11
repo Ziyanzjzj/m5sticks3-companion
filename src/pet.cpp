@@ -72,7 +72,8 @@ void on_cmd(const uint8_t* p, size_t n) {
   JsonDocument d;
   if (deserializeJson(d, p, n)) return;
   const char* c = d["cmd"] | "";
-  uint32_t ttl = (d["ttl"] | 0u) * 1000u;
+  uint32_t ttl_s = d["ttl"] | 0u;
+  uint32_t ttl = (ttl_s > 3600 ? 3600 : ttl_s) * 1000u;   // clamp: no overflow
   Serial.printf("[pet] cmd %s\n", c);
 #ifdef NET_SERIAL_BRIDGE
   if (!strcmp(c, "_test_events")) {   // bench build only: exercise multi-batch log paging
@@ -91,6 +92,8 @@ void on_cmd(const uint8_t* p, size_t n) {
     if (v < 0 || v > 255) return;
     audio::set_volume((uint8_t)v);
     store::volume_save((uint8_t)v);
+    ui::wake();
+    net::status_now();
     return;
   }
   if (!strcmp(c, "heart")) {
@@ -130,9 +133,12 @@ void tick_log() {
   int n = g_ring.page(g_log_since, ev, 20, upto, more);
   std::string s = "{\"events\":[";
   char buf[200];
+  bool first = true;
   for (int i = 0; i < n; i++) {
-    if (i) s += ',';
-    if (core::event_json(ev[i], buf, sizeof buf)) s += buf;
+    if (!core::event_json(ev[i], buf, sizeof buf)) continue;
+    if (!first) s += ',';
+    s += buf;
+    first = false;
   }
   snprintf(buf, sizeof buf, "],\"upto\":%u,\"more\":%s}", (unsigned)upto, more ? "true" : "false");
   s += buf;
@@ -161,7 +167,10 @@ void tick_stats(uint32_t now) {
   if (g_stats_dirty && now - g_save_ms >= 60000) {
     g_save_ms = now;
     g_stats_dirty = false;
-    store::stats_save(g_stats, time_synced() ? now_ts() : 0);
+    // unsynced: keep the previous saved_ts (we can't date this snapshot);
+    // a 0 would disable offline catch-up after the next reboot
+    if (time_synced()) g_saved_ts = now_ts();
+    store::stats_save(g_stats, g_saved_ts);
   }
 }
 

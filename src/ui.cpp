@@ -57,14 +57,21 @@ bool quiet_hours() {
 
 void chime() { if (!quiet_hours()) audio::beep(1760, 110); }
 
-size_t u8len(uint8_t c) { return c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1; }
+// Bytes of the UTF-8 sequence at s, never stepping over the terminator
+// (a truncated/garbled lead byte must not read past the string).
+size_t u8len(const char* s) {
+  uint8_t c = (uint8_t)s[0];
+  size_t l = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
+  for (size_t i = 1; i < l; i++) if (!s[i]) return i;
+  return l;
+}
 
 void wrap(const char* s, int maxw, std::vector<std::string>& out) {
   out.clear();
   std::string line;
   int w = 0;
   for (size_t i = 0; s[i];) {
-    size_t l = u8len((uint8_t)s[i]);
+    size_t l = u8len(s + i);
     if (s[i] == '\n') { out.push_back(line); line.clear(); w = 0; i++; continue; }
     std::string ch(s + i, l);
     i += l;
@@ -81,7 +88,7 @@ std::string fit(const char* s, int maxw) {
   std::string out;
   int lim = maxw - C.textWidth("..");
   for (size_t i = 0; s[i];) {
-    size_t l = u8len((uint8_t)s[i]);
+    size_t l = u8len(s + i);
     std::string next = out + std::string(s + i, l);
     if (C.textWidth(next.c_str()) > lim) break;
     out = next;
@@ -264,8 +271,9 @@ void tick_timers(uint32_t now) {
 
   const core::Presence& p = pet::presence();
   bool pres_sleep = p.sync && !strcmp(p.act, "sleep");
+  // with unread: stay bright for 5 min (bubble/badge stay drawn when dimmed)
   bool want_dim = pet::asleep() ||
-                  (!unread && now - g_last_input >= UI_DIM_AFTER_MS) ||
+                  (now - g_last_input >= (unread ? UI_DIM_UNREAD_MS : UI_DIM_AFTER_MS)) ||
                   (pres_sleep && now - g_last_input >= 10000);
   if (want_dim && !g_dim) { g_dim = true; M5.Display.setBrightness(UI_DIM); }
 }
@@ -532,7 +540,7 @@ void tick() {
   uint32_t now = millis();
   tick_input(now);
   tick_timers(now);
-  if (now - g_last_frame >= 33) {
+  if (now - g_last_frame >= (g_dim ? 200u : 33u)) {   // ~5 fps while dimmed
     g_last_frame = now;
     render(now);
   }
@@ -573,6 +581,8 @@ void screenshot() {
   net::publish("_shot", (const uint8_t*)C.getBuffer(), W * H * 2);
 }
 #endif
+
+bool dimmed() { return g_dim; }
 
 const char* page_name() {
   static const char* const N[] = {"pet", "inbox", "status", "detail"};

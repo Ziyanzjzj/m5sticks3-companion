@@ -4,12 +4,10 @@
 // and playback. PCM int16, mono, default 16 kHz.
 //
 // Threading model:
-//   - begin()/tick()/mode()/on_record_chunk()/start_record_stream()/
-//     stop_record_stream()/enqueue_play()/stop_play()/is_playing()/
-//     set_volume() are all callable from the Arduino main task.
-//   - Internal record/play tasks run on FreeRTOS core 1.
-//   - The ChunkCallback is invoked from the record task context. Keep it
-//     short and non-blocking (push into a queue and return).
+//   - All public functions are main-task calls that only post requests;
+//     the internal audio task (core 1) is the sole owner of Mic/Speaker.
+//   - The ChunkCallback is invoked from the audio task with a COMPLETED
+//     buffer. Keep it short and non-blocking (copy out and return).
 #pragma once
 
 #include <stdint.h>
@@ -53,6 +51,10 @@ void start_record_stream(uint16_t sample_rate = 16000);
 
 // Stop recording and return to MODE_IDLE. Safe to call when not recording.
 void stop_record_stream();
+
+// True from start_record_stream() until the audio task has delivered the
+// last (tail) chunk after stop_record_stream() and released the mic.
+bool recording_busy();
 
 // Queue a PCM chunk for playback. Returns false if the queue is full or
 // the caller asked us to play while we were busy recording (caller should

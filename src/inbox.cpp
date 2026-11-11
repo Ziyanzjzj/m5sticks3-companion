@@ -14,6 +14,7 @@
 namespace inbox {
 
 namespace {
+void tick_finish();
 core::VoiceAssembler g_asm;
 
 // playback
@@ -25,8 +26,10 @@ uint16_t g_play_sr = 8000;
 constexpr uint32_t REC_CAP = VOICE_REC_SR * VOICE_MAX_MS / 1000;
 int16_t* g_rec = nullptr;
 std::atomic<uint32_t> g_rec_n{0};
-std::atomic<bool> g_rec_on{false};
-uint32_t g_rec_start = 0;
+std::atomic<bool> g_rec_on{false};      // UI "recording" (button held)
+std::atomic<bool> g_rec_accept{false};  // callback stores chunks (incl. tail after release)
+bool g_rec_finishing = false;
+uint32_t g_rec_start = 0;               // press-down time (hold detection - UI_HOLD_MS)
 
 // outgoing voice stream
 bool g_sending = false;
@@ -215,7 +218,7 @@ void begin() {
   core::big_alloc = ps_malloc;   // voice assembly buffers live in PSRAM
   g_rec = (int16_t*)ps_malloc(REC_CAP * sizeof(int16_t));
   audio::on_record_chunk([](const int16_t* pcm, size_t n) {
-    if (!g_rec_on.load() || !g_rec) return;
+    if (!g_rec_accept.load() || !g_rec) return;
     uint32_t k = g_rec_n.load();
     size_t m = min<size_t>(n, REC_CAP - k);
     memcpy(g_rec + k, pcm, m * sizeof(int16_t));
@@ -232,7 +235,8 @@ void tick() {
   static uint32_t last = 0;
   if (now - last >= 1000) { last = now; tick_scheduled(); }
   tick_play();
-  if (g_rec_on && (g_rec_n.load() >= REC_CAP || now - g_rec_start >= VOICE_MAX_MS + 500)) rec_finish();
+  if (g_rec_on && (g_rec_n.load() >= REC_CAP || now - g_rec_start >= VOICE_MAX_MS + UI_HOLD_MS + 500)) rec_finish();
+  tick_finish();
   tick_send();
 }
 
@@ -321,24 +325,40 @@ void send_reply(const char* text) {
 }
 
 bool rec_start() {
-  if (g_sending || g_rec_on || !g_rec) {
+  if (g_sending || g_rec_on || g_rec_finishing || !g_rec) {
     if (g_sending) ui::toast("上一条还在发送", 2000);
     return false;
   }
   stop_play();
   g_rec_n = 0;
+  g_rec_accept = true;
   g_rec_on = true;
-  g_rec_start = millis();
+  g_rec_start = millis() - UI_HOLD_MS;   // count from press-down (hold fired at 600 ms)
   audio::start_record_stream(VOICE_REC_SR);
   return true;
 }
 
+// Button released (or 20 s cap): cancel if the whole press was < 1 s,
+// otherwise let the audio task flush the tail, then send (tick_finish).
 void rec_finish() {
   if (!g_rec_on) return;
   g_rec_on = false;
   audio::stop_record_stream();
+  if (millis() - g_rec_start < VOICE_MIN_MS) {
+    g_rec_accept = false;
+    ui::toast("太短了，已取消", 2000);
+    return;
+  }
+  g_rec_finishing = true;
+}
+
+namespace {
+void tick_finish() {
+  if (!g_rec_finishing || audio::recording_busy()) return;
+  g_rec_finishing = false;
+  g_rec_accept = false;
   uint32_t n = g_rec_n.load();
-  if (n * 1000ULL / VOICE_REC_SR < VOICE_MIN_MS) { ui::toast("太短了，已取消", 2000); return; }
+  if (n < VOICE_REC_SR / 4) { ui::toast("没录到声音", 2000); return; }
   std::string id = new_id();
   strncpy(g_send_id, id.c_str(), sizeof g_send_id - 1);
   g_send_id[sizeof g_send_id - 1] = 0;
@@ -363,6 +383,7 @@ void rec_finish() {
   pet::voice_sent();
   ui::toast("已发送", 2000);
 }
+}  // namespace
 
 bool recording() { return g_rec_on; }
 uint32_t rec_ms() { return g_rec_on ? millis() - g_rec_start : 0; }

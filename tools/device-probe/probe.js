@@ -365,12 +365,33 @@ async function main() {
           okW && vs && Math.abs(pcmLen / 16 - vm.json.dur_ms) < 70,
           vm ? `${vm.json.dur_ms} ms, ${parts.length}/${vm.json.chunks} chunks` : 'no meta');
     if (vm) {
-      const pcm = Buffer.concat(parts.sort((a, b) => a.readUInt16LE(8) - b.readUInt16LE(8)).map((w) => w.slice(36)));
+      const ordered = parts.sort((a, b) => a.readUInt16LE(8) - b.readUInt16LE(8)).map((w) => w.slice(36));
+      const pcm = Buffer.concat(ordered);
       fs.writeFileSync(path.join(outDir, vm.json.id + '.wav'), wav(pcm, 16000));
+      // content sanity: every chunk carries live mic data (not zero / not a stale or repeated buffer)
+      const crypto = require('crypto');
+      const hashes = ordered.map((b) => crypto.createHash('sha1').update(b).digest('hex'));
+      const rms = ordered.map((b) => { let a = 0; for (let i = 0; i < b.length; i += 2) { const v = b.readInt16LE(i); a += v * v; } return Math.sqrt(a / (b.length / 2)); });
+      const histFile = path.join(outDir, 'rec-hashes.json');
+      let prev = [];
+      try { prev = JSON.parse(fs.readFileSync(histFile, 'utf8')); } catch {}
+      const zero = rms.filter((r) => r === 0).length;
+      const dupSelf = hashes.length - new Set(hashes).size;
+      const dupPrev = hashes.filter((h) => prev.includes(h)).length;
+      fs.writeFileSync(histFile, JSON.stringify(hashes));
+      check('device recording content: no all-zero / repeated / stale chunks, RMS > 0',
+            !zero && !dupSelf && !dupPrev && Math.min(...rms) > 0.5,
+            `rms min ${Math.min(...rms).toFixed(1)} max ${Math.max(...rms).toFixed(1)}, zero ${zero}, dup ${dupSelf}, stale ${dupPrev}`);
     }
     const none = waitFor((m) => m.sfx === 'inbox/from-pet', 4000);
     await btn('A', 900);
-    check('A hold <1 s of recording -> cancelled, nothing sent', !(await none));
+    check('A press <1 s total -> recording cancelled, nothing sent', !(await none));
+    // 1.3 s press = 0.7 s recorded: kept (threshold is total press time)
+    const short = waitFor((m) => m.sfx === 'inbox/from-pet' && m.json && m.json.type === 'voice', 6000);
+    await btn('A', 1300);
+    const sv = await short;
+    check('A press 1.3 s total -> ~0.7 s voice sent', sv && sv.json.dur_ms > 500 && sv.json.dur_ms < 1000, sv ? `${sv.json.dur_ms} ms` : 'none');
+    await sleep(2000);
     check('device alive after UI run', await liveStatus(() => true, 10000));
   }
 

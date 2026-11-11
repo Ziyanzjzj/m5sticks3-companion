@@ -10,6 +10,7 @@
 #include <LittleFS.h>
 #include <Preferences.h>
 #include <string.h>
+#include <vector>
 
 namespace store {
 
@@ -37,6 +38,20 @@ void begin() {
     }
     f.close();
   }
+  // delete voice files that no record references (e.g. power loss between
+  // voice_write and save), so the budget matches what is really on flash
+  File dir = LittleFS.open("/v");
+  std::vector<String> orphans;
+  for (File e = dir.openNextFile(); e; e = dir.openNextFile()) {
+    String name = e.name();
+    int slash = name.lastIndexOf('/');
+    if (slash >= 0) name = name.substring(slash + 1);
+    bool used = false;
+    for (int i = 0; i < g_n && !used; i++) used = (g_msgs[i].flags & F_FILE) && name == g_msgs[i].id;
+    if (!used) orphans.push_back(String("/v/") + name);
+  }
+  dir.close();
+  for (auto& o : orphans) { Serial.printf("[store] orphan %s removed\n", o.c_str()); LittleFS.remove(o); }
   // drop records whose voice file vanished
   for (int i = g_n - 1; i >= 0; i--)
     if ((g_msgs[i].flags & F_FILE) && !LittleFS.exists(vpath(g_msgs[i]))) remove(i);
@@ -75,9 +90,15 @@ void save() {
   File f = LittleFS.open("/inbox.tmp", "w");
   if (!f) return;
   uint32_t hdr[2] = {INBOX_MAGIC, (uint32_t)g_n};
-  f.write((const uint8_t*)hdr, 8);
-  f.write((const uint8_t*)g_msgs, g_n * sizeof(Msg));
+  size_t want = 8 + g_n * sizeof(Msg);
+  size_t w = f.write((const uint8_t*)hdr, 8);
+  w += f.write((const uint8_t*)g_msgs, g_n * sizeof(Msg));
   f.close();
+  if (w != want) {   // FS full: keep the previous good file
+    Serial.printf("[store] inbox save short write %u/%u\n", (unsigned)w, (unsigned)want);
+    LittleFS.remove("/inbox.tmp");
+    return;
+  }
   LittleFS.rename("/inbox.tmp", "/inbox.bin");
 }
 
@@ -91,11 +112,20 @@ bool voice_write(Msg& m, const int16_t* pcm, size_t n) {
   uint32_t need = n * 2;
   if (need > VOICE_BUDGET_BYTES) return false;
   while (voice_bytes_used() + need > VOICE_BUDGET_BYTES) {
-    int oldest = -1;
-    for (int i = 0; i < g_n; i++) if ((g_msgs[i].flags & F_FILE) && &g_msgs[i] != &m) { oldest = i; break; }
-    if (oldest < 0) break;
-    Serial.printf("[store] evict voice %s\n", g_msgs[oldest].id);
-    remove(oldest);
+    // prefer the oldest already-played voice; keep the record, drop the audio
+    int victim = -1;
+    for (int pass = 0; pass < 2 && victim < 0; pass++)
+      for (int i = 0; i < g_n; i++)
+        if ((g_msgs[i].flags & F_FILE) && &g_msgs[i] != &m &&
+            (pass || (g_msgs[i].flags & (F_READ | F_OUT)))) { victim = i; break; }
+    if (victim < 0) break;
+    Msg& v = g_msgs[victim];
+    Serial.printf("[store] evict voice audio %s\n", v.id);
+    LittleFS.remove(vpath(v));
+    v.flags &= ~F_FILE;
+    v.vbytes = 0;
+    v.type = T_TEXT;                 // becomes an openable placeholder
+    strcpy(v.text, "[语音已过期]");
   }
   File f = LittleFS.open(vpath(m), "w");
   if (!f) return false;
@@ -158,10 +188,11 @@ void stats_save(const core::Stats& s, uint32_t ts) {
   File f = LittleFS.open("/stats.tmp", "w");
   if (!f) return;
   uint32_t magic = STATS_MAGIC;
-  f.write((const uint8_t*)&magic, 4);
-  f.write((const uint8_t*)&s, sizeof s);
-  f.write((const uint8_t*)&ts, 4);
+  size_t w = f.write((const uint8_t*)&magic, 4);
+  w += f.write((const uint8_t*)&s, sizeof s);
+  w += f.write((const uint8_t*)&ts, 4);
   f.close();
+  if (w != 8 + sizeof s) { LittleFS.remove("/stats.tmp"); return; }
   LittleFS.rename("/stats.tmp", "/stats.bin");
 }
 

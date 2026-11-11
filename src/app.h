@@ -111,6 +111,7 @@ void notify_new();                        // §8.2
 void wake();                              // restore brightness
 void toast(const char* text, uint32_t ms);
 const char* page_name();
+bool dimmed();
 #ifdef NET_SERIAL_BRIDGE
 void test_press(int btn, uint32_t ms, int n);   // btn 0=A 1=B 2=PWR(wake)
 void screenshot();                              // publishes RGB565 canvas on "_shot"
