@@ -131,7 +131,13 @@ const S = (fn, arg) => page.evaluate(fn, arg);
 const ensureTextMode = async () => { if (await page.$eval('#chat-input', (e) => e.hidden)) await page.click('#btn-mode'); };
 
 // device helpers: get to PET page with nothing unread
-async function devToPet() { await btn('P'); await sleep(300); await btn('B', 100, 2); await sleep(900); }
+// B double on PET would send miss_you, so only use it off the PET page
+async function devToPet() {
+  await btn('P'); await sleep(300);
+  if (status?.page === 'pet') return;
+  await btn('B', 100, 2);
+  await devStatus((j) => j.page === 'pet', 5000, 'back to PET');
+}
 async function drainUnread() {
   for (let guard = 0; status && status.unread > 0 && guard < 60; guard++) {
     const before = status.unread;
@@ -255,6 +261,7 @@ await check('device 想你 (B double) → PWA banner + vibrate → 我也想你 
   await shot('04-miss-banner');
   await sleep(3500);
   await page.click('#btn-miss-back');
+  await page.waitForSelector('#miss-banner[hidden]', { timeout: 3000 });
   await devStatus((j) => j.anim === 'pet', 8000, 'anim pet');
   return 'miss_back → anim pet';
 });
@@ -288,6 +295,7 @@ await check('device voice (A hold 2.6 s) → PWA bubble, 16 kHz PCM of the right
   assert(v.peak > 0, 'silent');
   await page.click(`.msg[data-id="${id}"] .bubble`);
   await waitFor(() => seen((x) => x.sfx === 'receipt/to-pet' && x.json?.id === id && x.json.status === 'played', t0), 12000, 'played receipt');
+  assert(await page.$('#miss-banner[hidden]'), 'unexpected miss_you during the run');
   await shot('05-device-voice');
   return `${meta.json.dur_ms} ms, ${v.n} samples, peak ${v.peak}`;
 });

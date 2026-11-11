@@ -271,4 +271,6 @@ PWA：retained 的旧 `status` 也会立即收到，用 `ts` 与 `online` 判断
   - bridge 固件额外接受仅供台架使用的 cmd：`_btn`（注入按键，走同一按键状态机）、`_shot`（截屏）、`_test_events`；
     探针借此自动测完 §8.1 的按键流程（读/听回执、摸头、想你、菜单、快捷回复、设备录音），截图存 `tools/device-probe/out/`。
     WiFi 正式固件不含这些指令。
+  - 真机 × 真 PWA 联调：设备刷 bridge 固件后 `cd tools/e2e && npm ci --no-bin-links && npm run test:device`
+    （无头 Chrome 跑 web/ ⇄ 本地 aedes(WS+TCP) ⇄ bridge.js ⇄ 设备；覆盖收发文字/语音与回执、presence、cmd、事件/想你、补拉）。
   - `--watch 120` 额外监听设备上行，用于人工按键测试（校验设备语音 WUF2、自动回 receipt/to-pet）。
