@@ -319,11 +319,18 @@ const uint16_t CREAM_ACCENT = 0xAAEA;  // #AC5D52 terracotta label
 const uint16_t CREAM_GREEN = 0x3C49;   // #3D8A4E crisp green on cream
 const uint16_t CREAM_OFF = 0xCDD5;     // #C8B9A8 inactive signal bar
 const uint16_t NIGHT_BG = 0x10C4;      // #141A24 cozy dark navy when sleeping
+const uint16_t XMAS_BG  = 0x0983;      // #0B301E festive deep pine-green night
+
+bool pet_xmas_theme() {
+  if (net::portal_active()) return false;
+  if (!(inbox::recording() || g_page == P_PET)) return false;
+  return !pet::asleep() && buddy::current() == core::A_XMAS;
+}
 
 bool pet_light_theme() {
   if (net::portal_active()) return false;
   if (!(inbox::recording() || g_page == P_PET)) return false;
-  return !pet::asleep() && buddy::current() != core::A_SLEEP;
+  return !pet::asleep() && buddy::current() != core::A_SLEEP && buddy::current() != core::A_XMAS;
 }
 
 void draw_bottom() {
@@ -585,6 +592,7 @@ void draw_menu() {
 
 void render(uint32_t now) {
   uint16_t bg = pet_light_theme() ? CREAM_BG
+                : pet_xmas_theme() ? XMAS_BG
                 : ((inbox::recording() || g_page == P_PET) && !net::portal_active() ? NIGHT_BG : BUDDY_BG);
   C.fillSprite(bg);
   if (net::portal_active()) {

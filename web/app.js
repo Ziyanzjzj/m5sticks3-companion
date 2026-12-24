@@ -524,8 +524,9 @@ async function playMsg(id) {
 
 // ================= presence =================
 function renderActs() {
-  $('act-grid').innerHTML = ACTS.map((a) =>
-    `<button class="act" data-act="${a.act}"><span class="av av-${a.anim}"></span><b>${a.emoji} ${a.label}</b></button>`).join('');
+  $('act-grid').innerHTML = ACTS.map((a) => a.featured
+    ? `<button class="act act-featured" data-act="${a.act}"><span class="av av-${a.anim}"></span><span class="act-f-txt"><b>${a.emoji} ${a.label}</b><small>${a.sub || ''}</small></span></button>`
+    : `<button class="act" data-act="${a.act}"><span class="av av-${a.anim}"></span><b>${a.emoji} ${a.label}</b></button>`).join('');
   $('act-grid').addEventListener('click', (e) => {
     const b = e.target.closest('.act');
     if (b) setPresence(presenceFor(b.dataset.act, S.durSel));
@@ -568,7 +569,8 @@ function renderPresence() {
 const ANIM_CN = {
   idle: '发呆', walk: '散步', happy: '开心', sad: '难过', sleep: '睡觉', angry: '生气', eat: '吃饭',
   wag: '摇尾巴', sit: '坐着', headphone: '听歌', coding: '敲代码', pet: '想你',
-  work: '上班', game: '打游戏', shower: '洗澡', movie: '看剧', workout: '运动', drink: '喝奶茶', hug: '抱抱',
+  work: '上班', game: '打游戏', tired: '好累呀', movie: '看剧', workout: '运动', drink: '喝奶茶', hug: '抱抱',
+  drive: '开车', hungry: '饿啦', xmas: '过圣诞 🎄',
 };
 const STAT_CN = [['food', '饱食', '🍚'], ['mood', '心情', '😊'], ['energy', '精力', '⚡'], ['love', '亲密', '💗']];
 

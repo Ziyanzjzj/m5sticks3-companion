@@ -318,10 +318,11 @@ static bool test_presence() {
   presence_set(p, "sync", "work", "", 100, 0);
   CHECK(!presence_expired(p, 99999999, true));   // until=0 manual
   CHECK(act_anim("work") == A_WORK && act_anim("code") == A_CODING &&
-        act_anim("music") == A_HEADPHONE && act_anim("commute") == A_WALK);
-  CHECK(act_anim("game") == A_GAME && act_anim("shower") == A_SHOWER &&
+        act_anim("music") == A_HEADPHONE && act_anim("drive") == A_DRIVE);
+  CHECK(act_anim("game") == A_GAME && act_anim("tired") == A_TIRED &&
         act_anim("movie") == A_MOVIE && act_anim("workout") == A_WORKOUT &&
-        act_anim("drink") == A_DRINK && act_anim("hug") == A_HUG);
+        act_anim("drink") == A_DRINK && act_anim("hug") == A_HUG &&
+        act_anim("hungry") == A_HUNGRY && act_anim("xmas") == A_XMAS);
   presence_set(p, "sync", "dance", "", 1, 0);    // unknown -> idle
   CHECK(!strcmp(p.act, "idle") && act_anim(p.act) == A_IDLE && !strcmp(p.label, "在发呆"));
   presence_set(p, "sync", "sleep", "晚安呀", 1, 0);

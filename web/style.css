@@ -220,6 +220,17 @@ main { flex: 1; min-height: 0; position: relative; }
 .act b { font-size: 13px; font-weight: 600; white-space: nowrap; }
 .act.on { border-color: var(--brand); background: var(--mine); }
 .act.on .av { animation: av-play calc(var(--play) * 0.2s) steps(var(--play)) infinite; }
+.act-featured {
+  grid-column: 1 / -1; flex-direction: row; justify-content: flex-start; gap: 12px;
+  padding: 10px 14px; text-align: left;
+  background: linear-gradient(110deg, #123b28, #1d4d34 60%, #7a2422);
+  border-color: #d9a74a; color: #fff6e6; box-shadow: 0 3px 0 #0a2417;
+}
+.act-featured .av { --s: 1.25; animation: av-play calc(var(--play) * 0.25s) steps(var(--play)) infinite; }
+.act-featured .act-f-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.act-featured b { font-size: 16px; color: #ffe7a3; }
+.act-featured small { font-size: 12px; color: rgba(255,246,230,.85); }
+.act-featured.on { border-color: #ffe28a; box-shadow: 0 0 0 2px rgba(255,226,138,.45), 0 3px 0 #0a2417; }
 .btn-free {
   width: 100%; background: var(--card); border: 2px dashed var(--muted); border-radius: var(--radius);
   padding: 12px; font-weight: 700; display: flex; flex-direction: column; align-items: center;

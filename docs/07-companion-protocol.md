@@ -106,17 +106,18 @@ off  len  字段
 
 | act | 默认 label | 分身动画 | PWA 默认时长 |
 |---|---|---|---|
+| `xmas` | 圣诞快乐 | XMAS（深松夜空 + 实时飘雪） | 手动 |
 | `eat` | 我在吃饭 | EAT | 60 min |
+| `hungry` | 我饿啦 | HUNGRY | 30 min |
 | `drink` | 在喝奶茶 | DRINK | 30 min |
 | `work` | 我在上班 | WORK | 手动 |
 | `code` | 我在写代码 | CODING | 手动 |
-| `commute` | 我在路上 | WALK | 60 min |
+| `drive` | 在开车 | DRIVE | 60 min |
 | `music` | 我在听歌 | HEADPHONE | 120 min |
 | `game` | 打游戏中 | GAME | 60 min |
 | `movie` | 在看剧 | MOVIE | 120 min |
 | `workout` | 在运动 | WORKOUT | 60 min |
-| `shower` | 在洗澡 | SHOWER | 30 min |
-| `rest` | 我在休息 | SIT | 60 min |
+| `tired` | 好累呀 | TIRED | 60 min |
 | `sleep` | 我睡啦 | SLEEP（屏幕调暗） | 到次日 08:00 |
 | `miss` | 想你了 | PET | 10 min |
 | `hug` | 抱抱 | HUG | 15 min |

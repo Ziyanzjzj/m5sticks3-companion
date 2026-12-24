@@ -9,7 +9,8 @@ namespace core {
 static const char* const ANIM_NAMES[A_COUNT] = {
   "idle", "walk", "happy", "sad", "sleep", "angry", "eat",
   "wag", "sit", "headphone", "coding", "pet",
-  "work", "game", "shower", "movie", "workout", "drink", "hug" };
+  "work", "game", "tired", "movie", "workout", "drink", "hug",
+  "drive", "hungry", "xmas" };
 const char* anim_name(Anim a) { return a < A_COUNT ? ANIM_NAMES[a] : "idle"; }
 
 // ---------- message id ----------
@@ -240,12 +241,13 @@ uint32_t catchup_seconds(uint32_t now_ts, uint32_t uptime_s, uint32_t saved_ts) 
 // ---------- presence ----------
 struct ActInfo { const char* act; const char* label; Anim anim; };
 static const ActInfo ACTS[] = {
-  {"eat", "我在吃饭", A_EAT},         {"drink", "在喝奶茶", A_DRINK},
-  {"work", "我在上班", A_WORK},       {"code", "我在写代码", A_CODING},
-  {"commute", "我在路上", A_WALK},    {"music", "我在听歌", A_HEADPHONE},
-  {"game", "打游戏中", A_GAME},       {"movie", "在看剧", A_MOVIE},
-  {"workout", "在运动", A_WORKOUT},   {"shower", "在洗澡", A_SHOWER},
-  {"rest", "我在休息", A_SIT},        {"sleep", "我睡啦", A_SLEEP},
+  {"xmas", "圣诞快乐", A_XMAS},
+  {"eat", "我在吃饭", A_EAT},         {"hungry", "我饿啦", A_HUNGRY},
+  {"drink", "在喝奶茶", A_DRINK},     {"work", "我在上班", A_WORK},
+  {"code", "我在写代码", A_CODING},   {"drive", "在开车", A_DRIVE},
+  {"music", "我在听歌", A_HEADPHONE}, {"game", "打游戏中", A_GAME},
+  {"movie", "在看剧", A_MOVIE},       {"workout", "在运动", A_WORKOUT},
+  {"tired", "好累呀", A_TIRED},       {"sleep", "我睡啦", A_SLEEP},
   {"miss", "想你了", A_PET},          {"hug", "抱抱", A_HUG},
   {"happy", "好开心", A_HAPPY},       {"sad", "有点难过", A_SAD},
   {"angry", "哼", A_ANGRY},           {"idle", "在发呆", A_IDLE},

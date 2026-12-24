@@ -29,13 +29,14 @@ const s = Math.floor(now / 1000);
 assert.deepEqual(P.presenceFor('eat', undefined, now), { mode: 'sync', act: 'eat', label: '我在吃饭', since: s, until: s + 3600 });
 assert.equal(P.presenceFor('work', undefined, now).until, 0);
 assert.equal(P.presenceFor('sleep', undefined, now).until, Math.floor(new Date(2026, 10, 11, 8, 0, 0) / 1000));
-assert.equal(P.presenceFor('rest', 0, now).until, 0);
+assert.equal(P.presenceFor('hungry', 0, now).until, 0);
+assert.equal(P.presenceFor('xmas', undefined, now).until, 0);
 assert.equal(P.presenceFor('bogus', undefined, now).act, 'idle');
 assert.deepEqual(P.presenceFor('free', undefined, now), { mode: 'free', since: s });
-// all 18 acts have unique animations (no duplicates)
+// all 19 acts (xmas + 18 daily) have unique animations (no duplicates)
 const anims = P.ACTS.map((a) => a.anim);
-assert.equal(P.ACTS.length, 18);
-assert.equal(new Set(anims).size, 18);
+assert.equal(P.ACTS.length, 19);
+assert.equal(new Set(anims).size, 19);
 
 // schedule labels
 const at = (d, h, m = 0) => Math.floor(new Date(2026, 10, 10 + d, h, m) / 1000);

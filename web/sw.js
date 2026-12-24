@@ -1,11 +1,11 @@
 // sw.js — app shell cache. Cache-first for versioned images/vendor (0 ms loads on mobile),
 // stale-while-revalidate for HTML/JS/CSS (instant open + silent background update).
-const CACHE = 'companion-shell-v16';
+const CACHE = 'companion-shell-v17';
 const SHELL = [
   './', './index.html', './app.js', './mqtt-client.js', './audio-engine.js', './protocol.js', './db.js',
-  './style.css?v=16', './manifest.webmanifest', './vendor/mqtt.min.js',
+  './style.css?v=17', './manifest.webmanifest', './vendor/mqtt.min.js',
   './icons/icon-192.png', './icons/icon-512.png',
-  './avatar/avatar.css?v=16', './avatar/sheet.webp?v=16',
+  './avatar/avatar.css?v=17', './avatar/sheet.webp?v=17',
 ];
 
 self.addEventListener('install', (e) => {

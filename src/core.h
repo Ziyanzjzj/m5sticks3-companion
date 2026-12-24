@@ -12,7 +12,8 @@ namespace core {
 // ---------- avatar animations (§4) ----------
 enum Anim : uint8_t { A_IDLE, A_WALK, A_HAPPY, A_SAD, A_SLEEP, A_ANGRY, A_EAT,
                       A_WAG, A_SIT, A_HEADPHONE, A_CODING, A_PET,
-                      A_WORK, A_GAME, A_SHOWER, A_MOVIE, A_WORKOUT, A_DRINK, A_HUG,
+                      A_WORK, A_GAME, A_TIRED, A_MOVIE, A_WORKOUT, A_DRINK, A_HUG,
+                      A_DRIVE, A_HUNGRY, A_XMAS,
                       A_COUNT };
 const char* anim_name(Anim a);
 

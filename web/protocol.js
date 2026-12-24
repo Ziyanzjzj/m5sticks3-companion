@@ -69,17 +69,18 @@ export function assembleVoice(chunks, total, expectSamples = 0) {
 
 // §4 table. anim = sprite name in web/avatar/.
 export const ACTS = [
+  { act: 'xmas',    label: '圣诞快乐',   emoji: '🎄', anim: 'xmas',      dur: 0, featured: true, sub: '圣诞限定 · 圣诞帽 + 圣诞树 + 满屏飘雪' },
   { act: 'eat',     label: '我在吃饭',   emoji: '🍚', anim: 'eat',       dur: 60 },
+  { act: 'hungry',  label: '我饿啦',     emoji: '🤤', anim: 'hungry',    dur: 30 },
   { act: 'drink',   label: '在喝奶茶',   emoji: '🧋', anim: 'drink',     dur: 30 },
   { act: 'work',    label: '我在上班',   emoji: '💼', anim: 'work',      dur: 0 },
   { act: 'code',    label: '我在写代码', emoji: '💻', anim: 'coding',    dur: 0 },
-  { act: 'commute', label: '我在路上',   emoji: '🚶', anim: 'walk',      dur: 60 },
+  { act: 'drive',   label: '在开车',     emoji: '🚗', anim: 'drive',     dur: 60 },
   { act: 'music',   label: '我在听歌',   emoji: '🎧', anim: 'headphone', dur: 120 },
   { act: 'game',    label: '打游戏中',   emoji: '🎮', anim: 'game',      dur: 60 },
   { act: 'movie',   label: '在看剧',     emoji: '🍿', anim: 'movie',     dur: 120 },
   { act: 'workout', label: '在运动',     emoji: '🏃', anim: 'workout',   dur: 60 },
-  { act: 'shower',  label: '在洗澡',     emoji: '🛁', anim: 'shower',    dur: 30 },
-  { act: 'rest',    label: '我在休息',   emoji: '☕', anim: 'sit',       dur: 60 },
+  { act: 'tired',   label: '好累呀',     emoji: '😮‍💨', anim: 'tired',     dur: 60 },
   { act: 'sleep',   label: '我睡啦',     emoji: '🌙', anim: 'sleep',     dur: 'morning' },
   { act: 'miss',    label: '想你了',     emoji: '💗', anim: 'pet',       dur: 10 },
   { act: 'hug',     label: '抱抱',       emoji: '🫂', anim: 'hug',       dur: 15 },
