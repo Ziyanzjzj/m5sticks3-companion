@@ -25,6 +25,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Bundle latest generic OTA firmware (if released)
+        run: |
+          mkdir -p web/ota
+          gh release download --pattern 'firmware.bin' --dir web/ota --clobber 2>/dev/null || true
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
