@@ -26,22 +26,22 @@ HD_DIR = ROOT / "tools/avatar/hd"
 # (sheet_file, [(anim_name, expected_frames, target_dev_max_w, target_dev_max_h, css_target_h), ...])
 SHEETS = [
     ("col1.jpg", [
-        ("idle",      5, 118, 138, 52),
-        ("walk",      6, 112, 128, 46),
-        ("happy",     5, 126, 128, 48),
-        ("sad",       5, 116, 128, 48),
+        ("idle",      3, 122, 136, 52),
+        ("walk",      3, 122, 132, 50),
+        ("happy",     3, 126, 134, 50),
+        ("sad",       3, 122, 134, 50),
     ]),
     ("col2.jpg", [
-        ("sleep",     2, 130,  96, 48),
-        ("angry",     3, 122, 130, 48),
-        ("eat",       3, 118, 132, 50),
-        ("wag",       3, 124, 130, 50),
+        ("sleep",     3, 128, 126, 50),
+        ("angry",     3, 124, 134, 50),
+        ("eat",       3, 124, 134, 50),
+        ("wag",       3, 126, 134, 50),
     ]),
     ("col3.jpg", [
-        ("sit",       3, 120, 136, 52),
-        ("headphone", 3, 128, 132, 52),
-        ("coding",    2, 130,  96, 46),
-        ("pet",       2, 130,  98, 52),
+        ("sit",       3, 124, 134, 50),
+        ("headphone", 3, 128, 134, 50),
+        ("coding",    3, 128, 130, 50),
+        ("pet",       3, 126, 134, 50),
     ]),
     ("col4.jpg", [
         ("work",      3, 124, 132, 50),
@@ -102,28 +102,6 @@ def split_1d(proj: np.ndarray, bridge: int = 4) -> list[list[int]]:
 def split_row_frames(row_fg: np.ndarray, name: str, expected: int) -> list[list[int]]:
     w = row_fg.shape[1]
     col = row_fg.sum(axis=0) > 0
-    if name == "pet":
-        # Two scenes side by side: split at widest blank gap near middle
-        mid = w // 2
-        best_x, best_gap = mid, -1
-        for gx in range(mid - w // 5, mid + w // 5):
-            if not col[gx]:
-                l = gx
-                while l > 0 and not col[l - 1]:
-                    l -= 1
-                r = gx
-                while r < w and not col[r]:
-                    r += 1
-                if r - l > best_gap:
-                    best_gap = r - l
-                    best_x = (l + r) // 2
-        out = []
-        for lo, hi in [(0, best_x), (best_x, w)]:
-            xs = np.where(col[lo:hi])[0]
-            if len(xs):
-                out.append([lo + int(xs[0]), lo + int(xs[-1]) + 1])
-        return out
-
     segs = split_1d(col, bridge=4)
     # Character bodies are much wider than sparkles/notes/hearts/speech bubbles
     min_body = max(60, w // (expected * 3))

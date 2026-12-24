@@ -11,25 +11,22 @@ extern M5Canvas g_buddy_canvas;
 namespace avatar {
 
 struct AnimDef { const AvatarAnim* a; uint8_t ticks; const uint8_t* seq; uint8_t n; };
-// Keep front-facing frames for idle/walk/sad/sit so the avatar doesn't flash its back unexpectedly.
+// Gentle blink + daydream cadence for 3-frame idle; all 19 animations are 3 clean front-facing frames.
 static const uint8_t IDLE_SEQ[] = {0, 0, 1, 0, 0, 2};
-static const uint8_t WALK_SEQ[] = {0, 1, 2, 3, 4};
-static const uint8_t SAD_SEQ[]  = {0, 1, 2, 3};
-static const uint8_t SIT_SEQ[]  = {0, 1};
 
 static const AnimDef DEFS[core::A_COUNT] = {
-  {&AV_IDLE,      6, IDLE_SEQ, sizeof IDLE_SEQ},
-  {&AV_WALK,      5, WALK_SEQ, sizeof WALK_SEQ},
-  {&AV_HAPPY,     5, nullptr,  0},
-  {&AV_SAD,       8, SAD_SEQ,  sizeof SAD_SEQ},
-  {&AV_SLEEP,    15, nullptr,  0},
-  {&AV_ANGRY,     6, nullptr,  0},
-  {&AV_EAT,       7, nullptr,  0},
+  {&AV_IDLE,      8, IDLE_SEQ, sizeof IDLE_SEQ},
+  {&AV_WALK,      6, nullptr,  0},
+  {&AV_HAPPY,     6, nullptr,  0},
+  {&AV_SAD,       9, nullptr,  0},
+  {&AV_SLEEP,    14, nullptr,  0},
+  {&AV_ANGRY,     7, nullptr,  0},
+  {&AV_EAT,       8, nullptr,  0},
   {&AV_WAG,       5, nullptr,  0},
-  {&AV_SIT,      10, SIT_SEQ,  sizeof SIT_SEQ},
-  {&AV_HEADPHONE, 9, nullptr,  0},
-  {&AV_CODING,    9, nullptr,  0},
-  {&AV_PET,      12, nullptr,  0},
+  {&AV_SIT,      11, nullptr,  0},
+  {&AV_HEADPHONE, 8, nullptr,  0},
+  {&AV_CODING,    8, nullptr,  0},
+  {&AV_PET,       9, nullptr,  0},
   {&AV_WORK,      8, nullptr,  0},
   {&AV_GAME,      6, nullptr,  0},
   {&AV_SHOWER,    8, nullptr,  0},

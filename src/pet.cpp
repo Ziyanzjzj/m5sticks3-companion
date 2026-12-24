@@ -275,8 +275,8 @@ void interacted() { g_stats.idle_s = 0; g_stats_dirty = true; }
 
 void pat() {
   event(core::EV_PAT);
-  buddy::play(core::A_HAPPY, 2000);
-  buddy::hearts(2000);
+  buddy::play(core::A_HUG, 2500);
+  buddy::hearts(2500);
   uint32_t now = millis();
   if (now - g_pat_window >= 3600000UL) { g_pat_window = now; g_pat_love = 0; }
   float love = g_pat_love < 5 ? 2 : 0;
