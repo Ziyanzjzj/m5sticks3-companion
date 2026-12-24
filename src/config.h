@@ -26,7 +26,7 @@
 // ---------- Intervals ----------
 // Doubles as heartbeat: PWA marks offline if no status within 30 s.
 #define NET_STATUS_PUBLISH_INTERVAL_MS    7000UL
-#define NET_WIFI_RECONNECT_MIN_MS         1000UL
+#define NET_WIFI_RECONNECT_MIN_MS         8000UL
 #define NET_WIFI_RECONNECT_MAX_MS        60000UL
 #define NET_MQTT_RECONNECT_MIN_MS         1000UL
 #define NET_MQTT_RECONNECT_MAX_MS        30000UL

@@ -195,7 +195,7 @@ void tick_life(uint32_t now) {
   if (g_auto_sleep || g_asleep || buddy::playing_temp()) return;
   uint32_t r = rnd(100);
   if (g_stats.food < 30 && r < 40) buddy::play(core::A_SAD, 3000);
-  else if (g_stats.mood > 70 && r < 50) buddy::play(r % 2 ? core::A_HAPPY : core::A_WAG, 3000);
+  else if (g_stats.mood > 70 && r < 50) buddy::play(core::A_HAPPY, 3000);
   else if (r < 70) buddy::play(r % 2 ? core::A_WALK : core::A_SIT, 4000 + rnd(3000));
 }
 
@@ -223,7 +223,7 @@ void tick_motion(uint32_t now) {
   ui::wake();
   if (m == core::M_POKE) {
     event(core::EV_POKE);
-    buddy::play(core::A_WAG, 1500);
+    buddy::play(core::A_HAPPY, 1800);
     add_stats(0, 2, 0, 0);
     interacted();
   } else {
@@ -265,8 +265,8 @@ void interacted() { g_stats.idle_s = 0; g_stats_dirty = true; }
 
 void pat() {
   event(core::EV_PAT);
-  buddy::play(core::A_WAG, 1500);
-  buddy::hearts(1500);
+  buddy::play(core::A_HAPPY, 2000);
+  buddy::hearts(2000);
   uint32_t now = millis();
   if (now - g_pat_window >= 3600000UL) { g_pat_window = now; g_pat_love = 0; }
   float love = g_pat_love < 5 ? 2 : 0;
