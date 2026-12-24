@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""Rebuild razor-sharp, zero-fringe avatar sprites from tools/avatar/source.jpg.
+"""Rebuild ultra-sharp 1:1 HD avatar sprites from tools/avatar/hd/col{1,2,3}.jpg.
 
-Design:
-  - Masks ONLY the blue label badge in the top-left of each panel (preserves blue
-    pillows/blankets in SLEEP, tears in SAD, etc.).
-  - Exterior flood-fill removes the cream canvas without punching holes in white fur/skin.
-  - Aggressive fringe strip removes ALL low-saturation bright/grey JPEG anti-alias halo
-    pixels touching the exterior, leaving a crisp dark pixel-art outline (zero white fringe
-    on both dark and light backgrounds).
-  - NO Lanczos upscaling and NO UnsharpMask (those caused blur + white ringing halos).
-    Device frames store exact crisp 1:1 native pixels (255-color PackBits RLE) and
-    avatar.cpp renders them at exact integer scale (2x for standing frames, 1x for wide
-    scenes like sleep/coding/pet) for razor-sharp pixels on the 135x240 TFT.
+Pipeline:
+  1. Split each HD column sheet cleanly into its 4 animation rows using horizontal
+     blank-space projection, and each row into its exact frames using vertical projection.
+  2. Pure exterior flood-fill removes the flat warm-cream background with ZERO holes in
+     white ears, white puppies, tails, or skin, then strips pale cream AA bleed and
+     darkens outer grey AA edges so there is ZERO white fringe on dark or light themes.
+  3. Export Retina-HD full-RGBA PNG strips to web/avatar/*.png (+ avatar_choices/sprites/).
+  4. Super-sample down from ~200x240 HD to exact 1:1 native M5StickS3 (135x240 TFT)
+     pixels (max 128px wide, ~130px tall), quantize to 255 colors, and PackBits-RLE
+     encode into src/buddies/avatar_frames.h.
 
 Run from repo root:
     python3 tools/avatar/rebuild.py
@@ -22,94 +21,81 @@ from PIL import Image
 from scipy import ndimage as nd
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SRC = ROOT / "tools/avatar/source.jpg"
-BG = np.array([249.0, 242.0, 236.0])  # exact panel cream background
+HD_DIR = ROOT / "tools/avatar/hd"
 
-# Exact panel interiors directly inside the grey divider lines of source.jpg:
-#   col1 y-dividers: 10, 105, 187, 273, 405
-#   col2 y-dividers: 10, 106, 187, 275, 405
-#   col3 y-dividers: 10, 110, 210, 292, 406
-PANELS = [
-    ("idle",      192,  12,  618, 103),
-    ("walk",      192, 107,  618, 185),
-    ("happy",     192, 189,  618, 271),
-    ("sad",       192, 275,  618, 366),
-    ("sleep",     634,  12,  902, 104),
-    ("angry",     634, 108,  902, 186),
-    ("eat",       634, 189,  902, 273),
-    ("wag",       634, 277,  902, 376),
-    ("sit",       916,  12, 1202, 108),
-    ("headphone", 916, 112, 1202, 208),
-    ("coding",    916, 212, 1202, 290),
-    ("pet",       916, 294, 1202, 404),
+# (sheet_file, [(anim_name, expected_frames, target_dev_max_w, target_dev_max_h, css_target_h), ...])
+SHEETS = [
+    ("col1.jpg", [
+        ("idle",      5, 118, 138, 52),
+        ("walk",      6, 112, 128, 46),
+        ("happy",     5, 126, 128, 48),
+        ("sad",       5, 116, 128, 48),
+    ]),
+    ("col2.jpg", [
+        ("sleep",     2, 130,  96, 48),
+        ("angry",     3, 122, 130, 48),
+        ("eat",       3, 118, 132, 50),
+        ("wag",       3, 124, 130, 50),
+    ]),
+    ("col3.jpg", [
+        ("sit",       3, 120, 136, 52),
+        ("headphone", 3, 128, 132, 52),
+        ("coding",    2, 130,  96, 46),
+        ("pet",       2, 130,  98, 52),
+    ]),
 ]
 
 
-def mask_panel_label(sub: np.ndarray) -> np.ndarray:
-    """Detect ONLY the blue rounded label badge in the top-left corner of a panel."""
-    r = sub[..., 0].astype(int)
-    b = sub[..., 2].astype(int)
-    blue = (b > r + 30) & (b > 105) & (r < 150)
-    # Use 1px dilation only to bridge white letters inside the badge, then tighten back to actual blue bounds
-    lab, _ = nd.label(nd.binary_dilation(blue, iterations=1))
-    out = np.zeros(sub.shape[:2], dtype=bool)
-    lum = sub[..., 0] * 0.299 + sub[..., 1] * 0.587 + sub[..., 2] * 0.114
-    for s in nd.find_objects(lab):
-        if s is None:
-            continue
-        # Shrink back 1px to exact blue-pixel bounding box so adjacent ears (SAD/CRY) are NEVER touched
-        r0 = min(sub.shape[0] - 1, s[0].start + 1)
-        r1 = max(r0, s[0].stop - 1)
-        c0 = min(sub.shape[1] - 1, s[1].start + 1)
-        c1 = max(c0, s[1].stop - 1)
-        if r0 < 12 and c0 < 18 and (r1 - r0) < 24 and (c1 - c0) > 26:
-            # Exact interior of the blue badge (+1px bottom to catch bottom border of badge)
-            out[r0:min(sub.shape[0], r1 + 1), c0:c1] = True
-            # Only remove light/bluish JPEG halo in a 2px ring outside the badge, NEVER dark outline pixels
-            ring = np.zeros(sub.shape[:2], dtype=bool)
-            ring[max(0, r0 - 2):min(sub.shape[0], r1 + 3),
-                 max(0, c0 - 2):min(sub.shape[1], c1 + 2)] = True
-            ring &= ~out
-            out |= ring & (lum > 110)
-    return out
+def detect_bg(arr: np.ndarray) -> np.ndarray:
+    """Estimate flat cream background RGB from the 4 corners of the HD sheet."""
+    corners = np.concatenate([
+        arr[:20, :20].reshape(-1, 3),
+        arr[:20, -20:].reshape(-1, 3),
+        arr[-20:, :20].reshape(-1, 3),
+        arr[-20:, -20:].reshape(-1, 3),
+    ], axis=0)
+    return np.median(corners, axis=0).astype(float)
 
 
-def extract_panel_frames(img_rgb: np.ndarray, name: str, x0: int, y0: int, x1: int, y1: int):
-    sub = img_rgb[y0:y1, x0:x1].copy()
-    h, w, _ = sub.shape
-
-    # 1. Remove ONLY the top-left blue label badge
-    sub[mask_panel_label(sub)] = BG
-
-    # 2. Pure exterior flood-fill of cream background
-    diff = np.abs(sub.astype(float) - BG)
-    is_bg_cand = (diff.sum(axis=2) < 48) & (diff.max(axis=2) < 28)
-    padded = np.pad(is_bg_cand, 1, mode="constant", constant_values=True)
-    lab, _ = nd.label(padded)
-    ext_bg = (lab == lab[0, 0])[1:-1, 1:-1]
-
-    fg = ~ext_bg
-    # Only 1px edge guard; warn if any sprite still touches panel border!
-    fg[:1, :] = False
-    fg[-1:, :] = False
-    fg[:, :1] = False
-    fg[:, -1:] = False
-    if fg[1, :].any() or fg[-2, :].any() or fg[:, 1].any() or fg[:, -2].any():
-        print(f"  WARNING: {name} touches panel boundary!")
-
-    # Remove tiny JPEG speck noise (< 5 pixels)
-    flab, fn = nd.label(fg)
+def segment_foreground(arr: np.ndarray, bg: np.ndarray) -> np.ndarray:
+    """Exterior flood-fill of the flat cream background with 1px gap sealing for white tails."""
+    diff = np.abs(arr.astype(float) - bg)
+    is_bg = (diff.sum(axis=2) < 24) & (diff.max(axis=2) < 14)
+    raw_fg = ~is_bg
+    # 1px closing + fill_holes seals tiny 1px breaks in thin tail outlines without bloating outer silhouette
+    sealed = nd.binary_fill_holes(nd.binary_dilation(raw_fg, iterations=1))
+    fg = nd.binary_erosion(sealed, iterations=1) | raw_fg
+    # Remove tiny isolated specks (< 12 px at HD scale)
+    fl, fn = nd.label(fg)
     for i in range(1, fn + 1):
-        comp = flab == i
-        if comp.sum() < 5:
+        comp = fl == i
+        if comp.sum() < 12:
             fg[comp] = False
+    return fg
 
-    # 3. Split horizontally into individual frames
-    col = fg.sum(axis=0) > 0
+
+def split_1d(proj: np.ndarray, bridge: int = 4) -> list[list[int]]:
+    segs = []
+    n = len(proj)
+    i = 0
+    while i < n:
+        if proj[i]:
+            s = i
+            while i < n and proj[i:i + bridge].any():
+                i += 1
+            segs.append([s, i])
+        i += 1
+    return segs
+
+
+def split_row_frames(row_fg: np.ndarray, name: str, expected: int) -> list[list[int]]:
+    w = row_fg.shape[1]
+    col = row_fg.sum(axis=0) > 0
     if name == "pet":
+        # Two scenes side by side: split at widest blank gap near middle
         mid = w // 2
         best_x, best_gap = mid, -1
-        for gx in range(mid - 35, mid + 35):
+        for gx in range(mid - w // 5, mid + w // 5):
             if not col[gx]:
                 l = gx
                 while l > 0 and not col[l - 1]:
@@ -120,85 +106,105 @@ def extract_panel_frames(img_rgb: np.ndarray, name: str, x0: int, y0: int, x1: i
                 if r - l > best_gap:
                     best_gap = r - l
                     best_x = (l + r) // 2
-        big = []
+        out = []
         for lo, hi in [(0, best_x), (best_x, w)]:
-            cols = np.where(col[lo:hi])[0]
-            if len(cols):
-                big.append([lo + int(cols[0]), lo + int(cols[-1]) + 1])
-    else:
-        segs = []
-        x = 0
-        while x < w:
-            if col[x]:
-                s = x
-                while x < w and col[x:x + 2].any():
-                    x += 1
-                segs.append([s, x])
-            x += 1
-        big = [s for s in segs if s[1] - s[0] >= 28]
-        small = [s for s in segs if s[1] - s[0] < 28]
-        for s in small:
-            j = min(range(len(big)), key=lambda k: min(abs(big[k][0] - s[1]), abs(s[0] - big[k][1])))
-            big[j] = [min(big[j][0], s[0]), max(big[j][1], s[1])]
+            xs = np.where(col[lo:hi])[0]
+            if len(xs):
+                out.append([lo + int(xs[0]), lo + int(xs[-1]) + 1])
+        return out
 
-    # 4. Crop each frame: drop tiny non-character slivers (e.g. stray 1px badge lines),
-    #    strip ONLY pure cream JPEG bleed (lum > 195), and cleanly darken any remaining
-    #    grey anti-alias edge pixel touching a dark outline (ZERO broken ears + ZERO white fringe!).
-    frames_rgba = []
-    for s0, s1 in big:
-        sub_fg = fg[:, s0:s1]
-        rows = np.where(sub_fg.any(axis=1))[0]
-        if not len(rows) or (rows[-1] - rows[0] + 1) < 20:
-            continue
-        r0, r1 = int(rows[0]), int(rows[-1]) + 1
-        c_rgb = sub[r0:r1, s0:s1].copy()
-        c_mask = sub_fg[r0:r1, :].copy()
+    segs = split_1d(col, bridge=4)
+    # Character bodies are much wider than sparkles/notes/hearts/speech bubbles
+    min_body = max(60, w // (expected * 3))
+    big = [s for s in segs if s[1] - s[0] >= min_body]
+    small = [s for s in segs if s[1] - s[0] < min_body]
+    # If somehow more than expected big segments (e.g. wide speech bubble), keep widest `expected`
+    if len(big) > expected:
+        big_sorted = sorted(big, key=lambda s: s[1] - s[0], reverse=True)
+        extra = big_sorted[expected:]
+        big = sorted(big_sorted[:expected], key=lambda s: s[0])
+        small.extend(extra)
+    for s in small:
+        j = min(range(len(big)), key=lambda k: min(abs(big[k][0] - s[1]), abs(s[0] - big[k][1])))
+        big[j] = [min(big[j][0], s[0]), max(big[j][1], s[1])]
+    return big
 
-        rf = c_rgb.astype(float)
+
+def clean_hd_frame(sub_rgb: np.ndarray, sub_fg: np.ndarray, bg: np.ndarray) -> Image.Image:
+    """Clean outer cream bleed while preserving 100% of dark outlines & bright effects."""
+    c_rgb = sub_rgb.copy()
+    c_mask = sub_fg.copy()
+
+    rf = c_rgb.astype(float)
+    lum = rf[..., 0] * 0.299 + rf[..., 1] * 0.587 + rf[..., 2] * 0.114
+    sat = rf.max(axis=2) - rf.min(axis=2)
+    b_diff = np.abs(rf - bg).sum(axis=2)
+
+    # Strip ONLY unmistakable pale cream JPEG bleed (2px max at HD scale)
+    for _ in range(2):
+        border = c_mask & nd.binary_dilation(~c_mask, iterations=1)
+        bleed = border & (b_diff < 85) & (lum > 188) & (sat < 30)
+        if not bleed.any():
+            break
+        c_mask[bleed] = False
+
+    # Darken any remaining 1px grey AA edge adjacent to a dark outline -> crisp dark edge, ZERO white fringe
+    border2 = c_mask & nd.binary_dilation(~c_mask, iterations=1)
+    dark_px = c_mask & (lum < 95)
+    near_dark = nd.binary_dilation(dark_px, iterations=2)
+    aa_edge = border2 & (lum > 110) & (sat < 32) & near_dark
+    c_rgb[aa_edge] = [28, 22, 20]
+
+    # Drop stray tiny specks (< 10 px at HD scale)
+    fl, fn = nd.label(c_mask)
+    for i in range(1, fn + 1):
+        comp = fl == i
+        if comp.sum() < 10:
+            c_mask[comp] = False
+
+    ys, xs = np.where(c_mask)
+    r0, r1 = int(ys.min()), int(ys.max()) + 1
+    c0, c1 = int(xs.min()), int(xs.max()) + 1
+    rgba = np.zeros((r1 - r0, c1 - c0, 4), dtype=np.uint8)
+    rgba[..., :3] = c_rgb[r0:r1, c0:c1]
+    rgba[..., 3] = np.where(c_mask[r0:r1, c0:c1], 255, 0)
+    return Image.fromarray(rgba, "RGBA")
+
+
+def downsample_crisp(f: Image.Image, scale: float, hard_alpha: bool = True) -> Image.Image:
+    """Premultiplied-alpha Lanczos downsample from HD -> target size (super-sampled, zero halo!)."""
+    nw = max(1, round(f.width * scale))
+    nh = max(1, round(f.height * scale))
+    arr = np.array(f, dtype=np.float32)
+    a = arr[..., 3:4] / 255.0
+    pm = np.concatenate([arr[..., :3] * a, arr[..., 3:4]], axis=2)
+    im_pm = Image.fromarray(np.clip(pm, 0, 255).astype(np.uint8), "RGBA")
+    res = np.array(im_pm.resize((nw, nh), Image.LANCZOS), dtype=np.float32)
+    alpha = res[..., 3]
+    if hard_alpha:
+        keep = alpha >= 120
+        rgba = np.zeros((nh, nw, 4), dtype=np.uint8)
+        aa = np.maximum(alpha[keep, None], 1.0) / 255.0
+        rgba[keep, :3] = np.clip(res[keep, :3] / aa, 0, 255).astype(np.uint8)
+        rgba[keep, 3] = 255
+        # Guarantee zero light-grey AA pixel on outer edge after downsample
+        rf = rgba[..., :3].astype(float)
         lum = rf[..., 0] * 0.299 + rf[..., 1] * 0.587 + rf[..., 2] * 0.114
         sat = rf.max(axis=2) - rf.min(axis=2)
-        b_diff = np.abs(rf - BG).sum(axis=2)
-
-        # Pass 1: strip ONLY unmistakable pale cream bleed (very close to BG, lum > 190).
-        # Never eats thin dark/grey outlines or white inner ears (which are behind dark outlines).
-        border = c_mask & nd.binary_dilation(~c_mask, iterations=1)
-        pale_bleed = border & (b_diff < 75) & (lum > 190) & (sat < 30)
-        c_mask[pale_bleed] = False
-
-        # Pass 2: any remaining 1px outer-border pixel that is grey/pale cream AA (lum > 115, low sat)
-        # sitting next to a dark outline pixel gets darkened to crisp dark outline instead of deleted!
-        # That keeps every ear outline 100% closed while guaranteeing ZERO white fringe on dark screens.
-        border2 = c_mask & nd.binary_dilation(~c_mask, iterations=1)
-        dark_px = c_mask & (lum < 95)
-        near_dark = nd.binary_dilation(dark_px, iterations=1)
-        aa_edge = border2 & (lum > 115) & (sat < 32) & near_dark
-        c_rgb[aa_edge] = [34, 28, 25]
-
-        # Drop any tiny detached 1-3px specs
-        fl2, fn2 = nd.label(c_mask)
-        for i in range(1, fn2 + 1):
-            comp = fl2 == i
-            if comp.sum() < 4:
-                c_mask[comp] = False
-
-        ys, xs = np.where(c_mask)
-        if not len(ys):
-            continue
-        r0b, r1b = int(ys.min()), int(ys.max()) + 1
-        c0b, c1b = int(xs.min()), int(xs.max()) + 1
-        rgba = np.zeros((r1b - r0b, c1b - c0b, 4), dtype=np.uint8)
-        rgba[..., :3] = c_rgb[r0b:r1b, c0b:c1b]
-        rgba[..., 3] = np.where(c_mask[r0b:r1b, c0b:c1b], 255, 0)
-        frames_rgba.append(Image.fromarray(rgba, "RGBA"))
-
-    return frames_rgba
+        border = keep & nd.binary_dilation(~keep, iterations=1)
+        dark_px = keep & (lum < 95)
+        aa_out = border & (lum > 115) & (sat < 30) & nd.binary_dilation(dark_px, iterations=1)
+        rgba[aa_out, :3] = [28, 22, 20]
+    else:
+        rgba = np.zeros((nh, nw, 4), dtype=np.uint8)
+        keep = alpha > 8
+        aa = np.maximum(alpha[keep, None], 1.0) / 255.0
+        rgba[keep, :3] = np.clip(res[keep, :3] / aa, 0, 255).astype(np.uint8)
+        rgba[keep, 3] = np.clip(alpha[keep], 0, 255).astype(np.uint8)
+    return Image.fromarray(rgba, "RGBA")
 
 
 def packbits_encode(flat: np.ndarray) -> list[int]:
-    """PackBits RLE:
-       b < 128  -> (b + 1) literal bytes follow
-       b >= 128 -> repeat next 1 byte (b - 128 + 2) times (2..129)
-    """
     out = []
     n = len(flat)
     i = 0
@@ -226,25 +232,57 @@ def packbits_encode(flat: np.ndarray) -> list[int]:
 
 
 def main():
-    im = Image.open(SRC).convert("RGB")
-    img_rgb = np.array(im)
+    hd_anims = {}
+    dev_anims = {}
+    web_anims = {}
+    css_meta = {}
 
-    anims = {}
-    for name, x0, y0, x1, y1 in PANELS:
-        frames = extract_panel_frames(img_rgb, name, x0, y0, x1, y1)
-        anims[name] = frames
-        mw = max(f.width for f in frames)
-        sc = 2 if mw <= 72 else 1
-        print(f"{name:10s}: {len(frames)} frames | native {[f.size for f in frames]} -> TFT {sc}x ({mw*sc}px wide)")
+    for sheet_name, specs in SHEETS:
+        arr = np.array(Image.open(HD_DIR / sheet_name).convert("RGB"))
+        bg = detect_bg(arr)
+        fg = segment_foreground(arr, bg)
 
-    # ---- 1. Export crisp zero-fringe RGBA sprites for PWA (web/avatar/) & avatar_choices/ ----
+        # Split sheet vertically into 4 animation rows
+        row_proj = fg.sum(axis=1) > 0
+        row_segs = [s for s in split_1d(row_proj, bridge=12) if s[1] - s[0] > 60]
+        assert len(row_segs) == len(specs), f"{sheet_name}: expected {len(specs)} rows, got {len(row_segs)} ({row_segs})"
+
+        for (ry0, ry1), (name, expected, max_w, max_h, css_h) in zip(row_segs, specs):
+            row_fg = fg[ry0:ry1, :]
+            col_segs = split_row_frames(row_fg, name, expected)
+            assert len(col_segs) == expected, f"{name}: expected {expected} frames, got {len(col_segs)} ({col_segs})"
+
+            frames_hd = []
+            for cx0, cx1 in col_segs:
+                sub_fg = row_fg[:, cx0:cx1]
+                ys = np.where(sub_fg.any(axis=1))[0]
+                r0, r1 = int(ys[0]), int(ys[-1]) + 1
+                frames_hd.append(clean_hd_frame(arr[ry0 + r0:ry0 + r1, cx0:cx1], sub_fg[r0:r1, :], bg))
+
+            hd_anims[name] = frames_hd
+            mw = max(f.width for f in frames_hd)
+            mh = max(f.height for f in frames_hd)
+
+            # Uniform super-sampled scale for M5StickS3 (1:1 native TFT pixels)
+            s_dev = min(max_w / mw, max_h / mh)
+            dev_anims[name] = [downsample_crisp(f, s_dev, hard_alpha=True) for f in frames_hd]
+
+            # Uniform Retina-HD scale for PWA (~3x CSS height for ultra-sharp Retina phones)
+            s_web = min(1.0, (css_h * 3.0) / mh)
+            web_anims[name] = [downsample_crisp(f, s_web, hard_alpha=False) for f in frames_hd]
+            css_w = round(mw * (css_h / mh))
+            css_meta[name] = (css_w, css_h, len(frames_hd))
+
+            print(f"{name:10s}: {len(frames_hd)} frames | HD {mw}x{mh} -> dev {[f.size for f in dev_anims[name]]} | web {web_anims[name][0].size}")
+
+    # ---- 1. Export Retina-HD RGBA sprites for PWA (web/avatar/) & avatar_choices/ ----
     web_dir = ROOT / "web/avatar"
     web_dir.mkdir(exist_ok=True)
     choices_dir = ROOT / "avatar_choices/sprites"
     choices_dir.mkdir(parents=True, exist_ok=True)
 
-    css = ["/* generated by tools/avatar/rebuild.py — do not edit */"]
-    for name, frames in anims.items():
+    css = ["/* generated by tools/avatar/rebuild.py (HD) — do not edit */"]
+    for name, frames in web_anims.items():
         W = max(f.width for f in frames)
         H = max(f.height for f in frames)
         strip = Image.new("RGBA", (W * len(frames), H), (0, 0, 0, 0))
@@ -252,24 +290,24 @@ def main():
             f.save(choices_dir / f"{name}_{i}.png", optimize=True)
             strip.paste(f, (i * W + (W - f.width) // 2, H - f.height))
         strip.save(web_dir / f"{name}.png", optimize=True)
-        css_w = round(W * 0.72)
-        css_h = round(H * 0.72)
-        css.append(f".av-{name}{{background-image:url({name}.png);--w:{css_w};--h:{css_h};--n:{len(frames)}}}")
+        cw, ch, cn = css_meta[name]
+        css.append(f".av-{name}{{background-image:url({name}.png);--w:{cw};--h:{ch};--n:{cn}}}")
 
         if name == "idle":
-            face = frames[0]
+            face = hd_anims["idle"][0]
             for size in (192, 512):
                 icon = Image.new("RGBA", (size, size), (246, 238, 230, 255))
-                k = max(1, int(size * 0.85) // max(face.width, face.height))
-                big = face.resize((face.width * k, face.height * k), Image.NEAREST)
+                s = (size * 0.86) / max(face.width, face.height)
+                big = downsample_crisp(face, s, hard_alpha=False) if s < 1.0 else face.resize(
+                    (round(face.width * s), round(face.height * s)), Image.LANCZOS)
                 icon.alpha_composite(big, ((size - big.width) // 2, (size - big.height) // 2))
                 icon.convert("RGB").save(ROOT / f"web/icons/icon-{size}.png", optimize=True)
 
     (web_dir / "avatar.css").write_text("\n".join(css) + "\n")
 
-    # ---- 2. Shared 255-color palette on exact 1:1 native pixels for M5StickS3 ----
+    # ---- 2. Shared 255-color palette on 1:1 native TFT device frames ----
     opaque_pixels = []
-    for frames in anims.values():
+    for frames in dev_anims.values():
         for f in frames:
             a = np.array(f)
             opaque_pixels.append(a[a[..., 3] > 0, :3])
@@ -284,7 +322,7 @@ def main():
 
     pal_f = pal.astype(np.float32)
     lines = [
-        "// Generated by tools/avatar/rebuild.py -- do not edit.",
+        "// Generated by tools/avatar/rebuild.py (HD 1:1 TFT) -- do not edit.",
         "#pragma once",
         "#include <stdint.h>",
         "",
@@ -298,11 +336,13 @@ def main():
     total_rle = 0
     total_raw = 0
     screen_tiles = []
+    audit_rows_l = []
+    audit_rows_d = []
 
-    for name, frames in anims.items():
+    for name, frames in dev_anims.items():
         frame_defs = []
-        mw = max(f.width for f in frames)
-        sc = 2 if mw <= 72 else 1
+        row_l = []
+        row_d = []
         for i, f in enumerate(frames):
             arr = np.array(f)
             h, w, _ = arr.shape
@@ -322,32 +362,48 @@ def main():
             lines.append(f"static const uint8_t AV_{name}_{i}[] = {{{','.join(map(str, rle))}}};")
             frame_defs.append(f"{{{w},{h},{len(rle)},AV_{name}_{i}}}")
 
-            # Simulate exact 135x240 M5StickS3 PET screen for frame 0 (and frame 1 of sleep/pet)
+            # Reconstruct exact RGB565 output for audit & simulated 135x240 screen
+            rec_l = np.full((h, w, 3), [246, 238, 230], dtype=np.uint8)
+            rec_d = np.full((h, w, 3), [20, 26, 36], dtype=np.uint8)
+            for py in range(h):
+                for px in range(w):
+                    c = idx[py, px]
+                    if c != 255:
+                        v = rgb565[c]
+                        rgb = (((v >> 11) & 31) * 255 // 31, ((v >> 5) & 63) * 255 // 63, (v & 31) * 255 // 31)
+                        rec_l[py, px] = rgb
+                        rec_d[py, px] = rgb
+            row_l.append(rec_l)
+            row_d.append(rec_d)
+
             if i == 0 or (name in ("sleep", "pet") and i == 1):
                 bgc = (20, 26, 36) if name == "sleep" else (246, 238, 230)
                 scr = np.full((240, 135, 3), bgc, dtype=np.uint8)
-                x0 = 67 - (w * sc) // 2
-                y0 = 196 - h * sc
-                for py in range(h):
-                    for px in range(w):
-                        c = idx[py, px]
-                        if c != 255:
-                            v = rgb565[c]
-                            rgb = (((v >> 11) & 31) * 255 // 31, ((v >> 5) & 63) * 255 // 63, (v & 31) * 255 // 31)
-                            ya, yb = max(0, y0 + py * sc), min(240, y0 + (py + 1) * sc)
-                            xa, xb = max(0, x0 + px * sc), min(135, x0 + (px + 1) * sc)
-                            if xa < xb and ya < yb:
-                                scr[ya:yb, xa:xb] = rgb
+                x0 = 67 - w // 2
+                y0 = 196 - h
+                xa, xb = max(0, x0), min(135, x0 + w)
+                ya, yb = max(0, y0), min(240, y0 + h)
+                src_rec = rec_d if name == "sleep" else rec_l
+                scr[ya:yb, xa:xb] = src_rec[ya - y0:yb - y0, xa - x0:xb - x0]
                 screen_tiles.append(scr)
 
         lines.append(f"static const AvatarFrame AV_{name}_F[] = {{{','.join(frame_defs)}}};")
         lines.append(f"static const AvatarAnim AV_{name.upper()} = {{{len(frames)}, AV_{name}_F}};")
         lines.append("")
 
-    (ROOT / "src/buddies/avatar_frames.h").write_text("\n".join(lines) + "\n")
-    print(f"Device frames: raw={total_raw:,} B -> PackBits={total_rle:,} B ({100*total_rle/total_raw:.1f}%)")
+        for target, imgs, bgc in [(audit_rows_l, row_l, (246, 238, 230)), (audit_rows_d, row_d, (20, 26, 36))]:
+            rh = max(im.shape[0] for im in imgs) + 6
+            rw = sum(im.shape[1] + 6 for im in imgs) + 6
+            cv = np.full((rh, rw, 3), bgc, dtype=np.uint8)
+            cx = 6
+            for im in imgs:
+                cv[rh - 3 - im.shape[0]:rh - 3, cx:cx + im.shape[1]] = im
+                cx += im.shape[1] + 6
+            target.append(cv)
 
-    # Save 135x240 simulated screen grid (7 cols x 2 rows)
+    (ROOT / "src/buddies/avatar_frames.h").write_text("\n".join(lines) + "\n")
+    print(f"Device frames (1:1 HD TFT): raw={total_raw:,} B -> PackBits={total_rle:,} B ({100*total_rle/total_raw:.1f}%)")
+
     scratch = pathlib.Path("/home/telephix/.gemini/antigravity/brain/cd1b80c7-7acd-4295-9943-c431196c90b1/scratch")
     scratch.mkdir(parents=True, exist_ok=True)
     cols = 7
@@ -356,8 +412,19 @@ def main():
     for idx_t, tile in enumerate(screen_tiles):
         r, c = divmod(idx_t, cols)
         grid[r * 246 + 6:r * 246 + 246, c * 141 + 6:c * 141 + 141] = tile
-    Image.fromarray(grid).save(scratch / "preview_screen_grid.png")
-    print("Saved preview_screen_grid.png")
+    Image.fromarray(grid).save(scratch / "hd_screen_grid.png")
+
+    for fname, rlist, bgc in [("hd_audit_light.png", audit_rows_l, (246, 238, 230)),
+                              ("hd_audit_dark.png", audit_rows_d, (20, 26, 36))]:
+        W = max(r.shape[1] for r in rlist)
+        H = sum(r.shape[0] + 4 for r in rlist)
+        sh = np.full((H, W, 3), bgc, dtype=np.uint8)
+        y = 0
+        for r in rlist:
+            sh[y:y + r.shape[0], :r.shape[1]] = r
+            y += r.shape[0] + 4
+        Image.fromarray(sh).save(scratch / fname)
+    print("Saved HD screen grid & audit sheets")
 
 
 if __name__ == "__main__":

@@ -67,7 +67,7 @@ code { background: var(--line); border-radius: 4px; padding: 0 4px; font-size: 1
   height: calc(var(--h) * var(--s) * 1px);
   background-repeat: no-repeat;
   background-size: calc(var(--w) * var(--n) * var(--s) * 1px) 100%;
-  image-rendering: pixelated;
+  image-rendering: auto;
   animation: av-play calc(var(--play) * 0.2s) steps(var(--play)) infinite;
   flex: none;
 }
