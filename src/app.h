@@ -53,6 +53,8 @@ void stats_save(const core::Stats& s, uint32_t ts);
 
 uint8_t volume_load();
 void volume_save(uint8_t v);
+uint8_t theme_load();
+void theme_save(uint8_t t);
 
 }  // namespace store
 
@@ -87,6 +89,7 @@ void event(uint8_t type, const char* s1 = "", const char* s2 = "", uint32_t num 
 const core::Stats& stats();
 const core::Presence& presence();
 bool asleep();                            // face-down sleep
+bool xmas_skin();                         // global festive Christmas skin
 void wake_up();                           // any key / flipped back
 bool time_synced();
 uint32_t now_ts();                        // Unix s, 0 if not synced

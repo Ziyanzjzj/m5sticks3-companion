@@ -324,13 +324,14 @@ const uint16_t XMAS_BG  = 0x0983;      // #0B301E festive deep pine-green night
 bool pet_xmas_theme() {
   if (net::portal_active()) return false;
   if (!(inbox::recording() || g_page == P_PET)) return false;
-  return !pet::asleep() && buddy::current() == core::A_XMAS;
+  if (pet::asleep() || buddy::current() == core::A_SLEEP) return false;
+  return pet::xmas_skin() || buddy::current() == core::A_XMAS;
 }
 
 bool pet_light_theme() {
   if (net::portal_active()) return false;
   if (!(inbox::recording() || g_page == P_PET)) return false;
-  return !pet::asleep() && buddy::current() != core::A_SLEEP && buddy::current() != core::A_XMAS;
+  return !pet::asleep() && buddy::current() != core::A_SLEEP && !pet_xmas_theme();
 }
 
 void draw_bottom() {

@@ -211,4 +211,19 @@ void volume_save(uint8_t v) {
   p.end();
 }
 
+uint8_t theme_load() {
+  Preferences p;
+  p.begin("pet", true);
+  uint8_t t = p.getUChar("theme", 1);  // default 1 = Christmas skin ON for Christmas Eve
+  p.end();
+  return t;
+}
+
+void theme_save(uint8_t t) {
+  Preferences p;
+  p.begin("pet", false);
+  p.putUChar("theme", t);
+  p.end();
+}
+
 }  // namespace store

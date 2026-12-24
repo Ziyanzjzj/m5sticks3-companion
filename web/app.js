@@ -594,7 +594,22 @@ function renderDevice() {
   const up = d.uptime ? `${Math.floor(d.uptime / 3600)} 小时 ${Math.floor((d.uptime % 3600) / 60)} 分` : '--';
   $('dev-meta').textContent = `固件 ${d.fw || '?'} · 已运行 ${up} · ${d.time_synced ? '已校时' : '未校时'}`;
   if (typeof d.push === 'boolean') $('push-state').textContent = d.push ? '（已开启）' : '（未配置）';
+  if (typeof d.theme === 'string') renderXmasSkin(d.theme === 'xmas');
 }
+
+let xmasSkinOn = true;
+function renderXmasSkin(on) {
+  xmasSkinOn = !!on;
+  const b = $('btn-xmas-skin');
+  if (!b) return;
+  b.textContent = xmasSkinOn ? '已开启 ❄️' : '已关闭';
+  b.className = 'btn btn-sm ' + (xmasSkinOn ? 'btn-primary' : 'btn-ghost');
+}
+$('btn-xmas-skin')?.addEventListener('click', () => {
+  const next = !xmasSkinOn;
+  renderXmasSkin(next);
+  sendCmd({ cmd: 'theme', value: next ? 'xmas' : 'default' }, next ? '🎅 已开启全局圣诞皮肤' : '已切换回日常皮肤');
+});
 
 const INTERACT = new Set(['pat', 'feed', 'play', 'poke', 'dizzy', 'miss_you', 'read', 'played', 'voice_sent', 'reply_sent', 'wake', 'sleep']);
 function renderDeviceLast() {

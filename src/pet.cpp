@@ -33,6 +33,7 @@ core::MotionFsm g_motion(MOTION_POKE_G, MOTION_DIZZY_G, MOTION_DIZZY_MS, MOTION_
 core::LowBattFsm g_lowbatt(LOW_BATT_PCT, LOW_BATT_CLEAR_PCT, LOW_BATT_REMIND_MS);
 uint32_t g_face_since = 0, g_last_dizzy = 0;
 bool g_asleep = false;
+bool g_xmas_skin = true;
 
 uint32_t g_pat_window = 0;
 int g_pat_love = 0;
@@ -94,6 +95,15 @@ void on_cmd(const uint8_t* p, size_t n) {
     audio::set_volume((uint8_t)v);
     store::volume_save((uint8_t)v);
     ui::wake();
+    net::status_now();
+    return;
+  }
+  if (!strcmp(c, "theme")) {
+    const char* v = d["value"] | "default";
+    g_xmas_skin = (!strcmp(v, "xmas"));
+    store::theme_save(g_xmas_skin ? 1 : 0);
+    ui::wake();
+    ui::toast(g_xmas_skin ? "圣诞皮肤已开启" : "已恢复日常皮肤", 2500);
     net::status_now();
     return;
   }
@@ -253,6 +263,7 @@ uint32_t now_ts() { return time_synced() ? (uint32_t)time(nullptr) : 0; }
 const core::Stats& stats() { return g_stats; }
 const core::Presence& presence() { return g_pres; }
 bool asleep() { return g_asleep; }
+bool xmas_skin() { return g_xmas_skin; }
 
 void wake_up() {
   if (!g_asleep) return;
@@ -345,6 +356,7 @@ std::string status_json() {
   d["last_event_seq"] = g_ring.last_seq;
   d["volume"] = audio::volume();
   d["push"] = push::configured();
+  d["theme"] = g_xmas_skin ? "xmas" : "default";
   std::string out;
   serializeJson(d, out);
   return out;
@@ -357,6 +369,7 @@ void begin() {
                 (unsigned)g_ring.last_seq, g_stats.food, g_stats.mood, g_stats.energy,
                 g_stats.love, (unsigned)g_saved_ts);
   audio::set_volume(store::volume_load());
+  g_xmas_skin = (store::theme_load() != 0);
   apply_base();
   net::on(T_PRESENCE, on_presence);
   net::on(T_CMD, on_cmd);
