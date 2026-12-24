@@ -59,20 +59,29 @@ code { background: var(--line); border-radius: 4px; padding: 0 4px; font-size: 1
 .muted { color: var(--muted); }
 .hint { color: var(--muted); font-size: 12px; text-align: center; margin: 14px 8px; }
 
-/* ---------- pixel avatar sprites (avatar/avatar.css gives --w --h --n) ---------- */
+/* ---------- pixel avatar sprites (single sheet.webp; avatar.css sets --cw --ch --rows --n --row) ---------- */
 .av {
   --s: 2;
+  --cw: 52;
+  --ch: 50;
+  --rows: 19;
+  --n: 3;
+  --row: 0;
   --play: var(--n);
-  width: calc(var(--w) * var(--s) * 1px);
-  height: calc(var(--h) * var(--s) * 1px);
+  width: calc(var(--cw) * var(--s) * 1px);
+  height: calc(var(--ch) * var(--s) * 1px);
   background-repeat: no-repeat;
-  background-size: calc(var(--w) * var(--n) * var(--s) * 1px) 100%;
+  background-size: calc(var(--cw) * var(--n) * var(--s) * 1px) calc(var(--ch) * var(--rows) * var(--s) * 1px);
+  background-position-x: 0;
+  background-position-y: calc(var(--row) * var(--ch) * var(--s) * -1px);
   image-rendering: auto;
   animation: av-play calc(var(--play) * 0.2s) steps(var(--play)) infinite;
   flex: none;
 }
-.av-idle { --play: 3; }
-@keyframes av-play { to { background-position-x: calc(var(--w) * var(--play) * var(--s) * -1px); } }
+@keyframes av-play {
+  from { background-position: 0 calc(var(--row) * var(--ch) * var(--s) * -1px); }
+  to   { background-position: calc(var(--cw) * var(--play) * var(--s) * -1px) calc(var(--row) * var(--ch) * var(--s) * -1px); }
+}
 .av-mini { --s: 0.75; animation: none; }
 .av-face { --s: 0.75; animation: none; align-self: flex-end; }
 .av-big { --s: 2.4; }
@@ -207,7 +216,7 @@ main { flex: 1; min-height: 0; position: relative; }
   padding: 8px 4px 10px; display: flex; flex-direction: column; align-items: center; gap: 4px;
   box-shadow: 0 3px 0 var(--shadow); min-width: 0;
 }
-.act .av { --s: 1; animation: none; height: 56px; background-position-y: bottom; background-size: calc(var(--w) * var(--n) * 1px) calc(var(--h) * 1px); }
+.act .av { --s: 1; animation: none; }
 .act b { font-size: 13px; font-weight: 600; white-space: nowrap; }
 .act.on { border-color: var(--brand); background: var(--mine); }
 .act.on .av { animation: av-play calc(var(--play) * 0.2s) steps(var(--play)) infinite; }

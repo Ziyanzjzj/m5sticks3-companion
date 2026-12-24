@@ -1,21 +1,15 @@
-// sw.js — app shell cache. Cache-first for sprites/icons/CDN (0 ms loads on mobile),
+// sw.js — app shell cache. Cache-first for sprite sheet/icons/vendor (0 ms loads on mobile),
 // stale-while-revalidate for HTML/JS/CSS (instant open + silent background update).
-const CACHE = 'companion-shell-v14';
-const MQTT_CDN = 'https://unpkg.com/mqtt@5.15.2/dist/mqtt.min.js';
-const ANIMS = [
-  'idle', 'walk', 'happy', 'sad', 'sleep', 'angry', 'eat', 'wag', 'sit', 'headphone', 'coding', 'pet',
-  'work', 'game', 'shower', 'movie', 'workout', 'drink', 'hug',
-];
+const CACHE = 'companion-shell-v15';
 const SHELL = [
   './', './index.html', './app.js', './mqtt-client.js', './audio-engine.js', './protocol.js', './db.js',
-  './style.css', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
-  './avatar/avatar.css', ...ANIMS.map((a) => `./avatar/${a}.webp`),
+  './style.css', './manifest.webmanifest', './vendor/mqtt.min.js',
+  './icons/icon-192.png', './icons/icon-512.png',
+  './avatar/avatar.css', './avatar/sheet.webp',
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE)
-    .then((c) => Promise.allSettled([c.addAll(SHELL), c.add(new Request(MQTT_CDN, { mode: 'cors' }))]))
-    .then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -27,14 +21,10 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
-  if (req.url === MQTT_CDN) {
-    e.respondWith(caches.match(req).then((hit) => hit || fetch(req)));
-    return;
-  }
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  // Static media (avatars & icons): cache-first for instant 0 ms rendering; versioned by CACHE bump.
-  if (url.pathname.includes('/avatar/') || url.pathname.includes('/icons/')) {
+  // Static media & vendored libs: cache-first for instant 0 ms rendering; versioned by CACHE bump.
+  if (url.pathname.includes('/avatar/') || url.pathname.includes('/icons/') || url.pathname.includes('/vendor/')) {
     e.respondWith(caches.match(req).then((hit) => hit || fetch(req).then((res) => {
       if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
       return res;

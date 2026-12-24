@@ -14,9 +14,10 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="avatar/avatar.css" />
+  <link rel="preload" as="image" href="avatar/sheet.webp" type="image/webp" />
   <title>小分身</title>
-  <!-- mqtt.js, pinned; mqtt-client.js uses window.mqtt -->
-  <script src="https://unpkg.com/mqtt@5.15.2/dist/mqtt.min.js"></script>
+  <!-- self-hosted mqtt.js (avoids slow unpkg.com CDN in China) -->
+  <script src="vendor/mqtt.min.js" defer></script>
 </head>
 <body>
   <header class="topbar">
