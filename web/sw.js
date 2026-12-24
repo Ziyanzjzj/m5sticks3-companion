@@ -1,11 +1,11 @@
-// sw.js — app shell cache. Cache-first for sprite sheet/icons/vendor (0 ms loads on mobile),
+// sw.js — app shell cache. Cache-first for versioned images/vendor (0 ms loads on mobile),
 // stale-while-revalidate for HTML/JS/CSS (instant open + silent background update).
-const CACHE = 'companion-shell-v15';
+const CACHE = 'companion-shell-v16';
 const SHELL = [
   './', './index.html', './app.js', './mqtt-client.js', './audio-engine.js', './protocol.js', './db.js',
-  './style.css', './manifest.webmanifest', './vendor/mqtt.min.js',
+  './style.css?v=16', './manifest.webmanifest', './vendor/mqtt.min.js',
   './icons/icon-192.png', './icons/icon-512.png',
-  './avatar/avatar.css', './avatar/sheet.webp',
+  './avatar/avatar.css?v=16', './avatar/sheet.webp?v=16',
 ];
 
 self.addEventListener('install', (e) => {
@@ -23,8 +23,8 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  // Static media & vendored libs: cache-first for instant 0 ms rendering; versioned by CACHE bump.
-  if (url.pathname.includes('/avatar/') || url.pathname.includes('/icons/') || url.pathname.includes('/vendor/')) {
+  // Static images & vendored libs: cache-first for instant 0 ms rendering; versioned via ?v= & CACHE.
+  if (/\.(webp|png|jpg|jpeg|svg)$/.test(url.pathname) || url.pathname.includes('/vendor/')) {
     e.respondWith(caches.match(req).then((hit) => hit || fetch(req).then((res) => {
       if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
       return res;

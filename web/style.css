@@ -71,7 +71,7 @@ code { background: var(--line); border-radius: 4px; padding: 0 4px; font-size: 1
   width: calc(var(--cw) * var(--s) * 1px);
   height: calc(var(--ch) * var(--s) * 1px);
   background-repeat: no-repeat;
-  background-size: calc(var(--cw) * var(--n) * var(--s) * 1px) calc(var(--ch) * var(--rows) * var(--s) * 1px);
+  background-size: 300% 1900%;
   background-position-x: 0;
   background-position-y: calc(var(--row) * var(--ch) * var(--s) * -1px);
   image-rendering: auto;
