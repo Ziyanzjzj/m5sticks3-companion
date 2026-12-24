@@ -102,6 +102,16 @@ void on_cmd(const uint8_t* p, size_t n) {
     ui::wake();
     return;
   }
+  if (!strcmp(c, "push_cfg")) {
+    const char* tok = d["token"].is<const char*>() ? d["token"].as<const char*>() : nullptr;
+    const char* url = d["url"].is<const char*>() ? d["url"].as<const char*>() : nullptr;
+    net::save_push(tok, url);
+    if ((d["test"] | false) && push::configured()) {
+      push::notify("🐾 小分身微信推送已开启", "以后发语音、回复消息或按「想你」都会第一时间通知你～");
+    }
+    net::status_now();
+    return;
+  }
   if (!strcmp(c, "heart")) {
     buddy::play(core::A_PET, ttl ? ttl : 5000);
     buddy::hearts(ttl ? ttl : 5000);
@@ -299,6 +309,12 @@ void miss_you() {
   ui::toast("已告诉他", 3000);
   add_stats(0, 0, 0, 3);
   interacted();
+  static uint32_t last_push = 0;
+  uint32_t now = millis();
+  if (!last_push || now - last_push >= PUSH_MISS_COOLDOWN_MS) {
+    last_push = now ? now : 1;
+    push::notify("💗 她在想你了！", "她在设备上按了「想你」，点开小分身回应一下吧～");
+  }
   net::status_now();
 }
 
@@ -328,6 +344,7 @@ std::string status_json() {
   d["time_synced"] = time_synced();
   d["last_event_seq"] = g_ring.last_seq;
   d["volume"] = audio::volume();
+  d["push"] = push::configured();
   std::string out;
   serializeJson(d, out);
   return out;
@@ -366,6 +383,9 @@ void tick() {
       if (lb == core::LB_ENTER) {
         event(core::EV_LOW_BATTERY, "", "", (uint32_t)pct);
         ui::notify_low_battery(pct);
+        char bmsg[96];
+        snprintf(bmsg, sizeof bmsg, "设备电量仅剩 %d%%，记得提醒充电哦～", pct);
+        push::notify("🪫 小分身电量偏低", bmsg);
         if (!g_pres.sync && !g_asleep) buddy::play(core::A_SAD, 3000);
         net::status_now();
       } else if (lb == core::LB_REMIND) {

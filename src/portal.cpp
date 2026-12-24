@@ -97,6 +97,9 @@ std::string build_page() {
   h += "'><label>MQTT 密码（留空保持不变）</label><input name='m_pass' type='password' placeholder='留空保持原密码'>"
        "<label>PET_ID</label><input name='pet_id' maxlength='23' value='";
   h += core::html_escape(c.pet_id.c_str());
+  h += "'><label>微信推送 Token / SendKey（PushPlus 或 Server酱，留空保持不变）</label>"
+       "<input name='p_tok' maxlength='240' placeholder='";
+  h += core::parse_push_config(c.push_token.c_str()).kind != core::PUSH_NONE ? "已配置（留空保持不变）" : "选填：PushPlus token 或 SCT...";
   h += "'></details>"
        "<button class='btn pri' type='submit'>保存并连接</button></form></div>";
 
@@ -188,6 +191,9 @@ void handle_save() {
   if (m_host.length() || m_user.length() || m_pass.length() || pet_id.length() || port) {
     save_mqtt(m_host.c_str(), port, m_user.c_str(), m_pass.c_str(), pet_id.c_str());
   }
+  String p_tok = g_srv->arg("p_tok");
+  p_tok.trim();
+  if (p_tok.length()) save_push(p_tok.c_str(), nullptr);
 
   g_srv->send(200, "text/html; charset=utf-8",
               "<!DOCTYPE html><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"

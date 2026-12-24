@@ -36,7 +36,8 @@
 | `event` | 设备→手机 | JSON §6 | ✘ | 实时互动事件 |
 | `log/req` | 手机→设备 | JSON §6 | ✘ QoS1 | 补拉事件 |
 | `log` | 设备→手机 | JSON §6 | ✘ | 补拉结果分批 |
-| `cmd` | 手机→设备 | JSON §7 | ✘ QoS1 | 一次性动作（爱心、拍一拍、想你回应…） |
+| `inbox/req` | 手机→设备 | `{}` §3.5 | ✘ QoS1 | 补拉设备尚未收到回执的发件（快捷回复/语音） |
+| `cmd` | 手机→设备 | JSON §7 | ✘ QoS1 | 一次性动作（爱心、拍一拍、想你回应、推送配置…） |
 
 旧 topic（`state`、`msg/to-pet`、`msg/from-pet`、`audio/*` 实时流）**废弃**，固件可删除对应处理；PWA 不再使用。
 
@@ -85,6 +86,14 @@ off  len  字段
   定时留言：存下即 `delivered`，到点出现不另发；打开发 `read`。
 - 手机→设备：`read`（文字）/ `played`（语音）。设备在「已发」列表显示「已读」。
 
+### 3.5 设备发件离线补拉（`inbox/req`）
+
+因为设备端发出的语音和快捷回复是 QoS0，手机网页关闭或切后台时会漏收。设备本地持久化已发出的快捷回复与语音 PCM（共享 900 KB 预算，优先淘汰已收/已听项）。
+
+- 手机 PWA 每次连上 broker、回到前台或检测到设备重新上线时，发 `inbox/req`：`{}`。
+- 设备按时间先后重新通过 `inbox/from-pet` / `voice/from-pet` 发送所有尚未收到 `read`/`played` 回执的设备发件。
+- 手机按 `id` 去重，并在已读/已听时回复 `receipt/to-pet`，设备标为已读后不再重复补发。
+
 ## 4. 我的状态同步（`presence`，retained）
 
 ```json
@@ -98,17 +107,23 @@ off  len  字段
 | act | 默认 label | 分身动画 | PWA 默认时长 |
 |---|---|---|---|
 | `eat` | 我在吃饭 | EAT | 60 min |
-| `work` | 我在上班 | CODING | 手动 |
+| `drink` | 在喝奶茶 | DRINK | 30 min |
+| `work` | 我在上班 | WORK | 手动 |
 | `code` | 我在写代码 | CODING | 手动 |
 | `commute` | 我在路上 | WALK | 60 min |
 | `music` | 我在听歌 | HEADPHONE | 120 min |
+| `game` | 打游戏中 | GAME | 60 min |
+| `movie` | 在看剧 | MOVIE | 120 min |
+| `workout` | 在运动 | WORKOUT | 60 min |
+| `shower` | 在洗澡 | SHOWER | 30 min |
 | `rest` | 我在休息 | SIT | 60 min |
 | `sleep` | 我睡啦 | SLEEP（屏幕调暗） | 到次日 08:00 |
 | `miss` | 想你了 | PET | 10 min |
+| `hug` | 抱抱 | HUG | 15 min |
 | `happy` | 好开心 | HAPPY | 30 min |
 | `sad` | 有点难过 | SAD | 30 min |
 | `angry` | 哼 | ANGRY | 30 min |
-| `idle` | 在发呆 | SIT | 30 min |
+| `idle` | 在发呆 | IDLE | 30 min |
 
 未知 act → 按 `idle` 处理。
 
@@ -170,6 +185,7 @@ PWA：retained 的旧 `status` 也会立即收到，用 `ts` 与 `online` 判断
 { "cmd": "celebrate" }                              // HAPPY 5 s
 { "cmd": "volume", "value": 0..255 }
 { "cmd": "ota", "url": "https://.../firmware.bin" } // HTTP(S) 远程固件升级（需电量 ≥30% 或充电中）
+{ "cmd": "push_cfg", "token": "...", "url": "https://...", "test": true } // 配置微信离线推送（PushPlus / Server酱 / Bark）
 ```
 
 动作类 cmd 可带 `ttl`（秒），结束后回到 presence 指定的动画。设备收到 cmd 会亮屏，但**不**响提示音（`poke` 和 `miss_back` 除外，各响一声短音）。

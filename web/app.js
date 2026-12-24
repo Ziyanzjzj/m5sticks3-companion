@@ -132,7 +132,7 @@ mqtt.addEventListener('conn', (e) => {
   const dot = $('conn-dot');
   dot.className = 'conn-dot ' + S.conn;
   dot.title = { connecting: '连接中…', connected: '已连接服务器', disconnected: '未连接', error: '连接出错' }[S.conn];
-  if (S.conn === 'connected') { flush(); requestLog(); }
+  if (S.conn === 'connected') { flush(); requestLog(); requestInbox(); }
   refreshQueuedLabels();
   renderOnline();
 });
@@ -157,7 +157,13 @@ setInterval(() => { renderOnline(); renderPresence(); renderDeviceLast(); }, 100
 mqtt.addEventListener('message', (e) => {
   const { suffix, payload, retained } = e.detail;
   switch (suffix) {
-    case 'online': S.online = text(payload).trim(); renderOnline(); break;
+    case 'online': {
+      const prev = S.online;
+      S.online = text(payload).trim();
+      renderOnline();
+      if (S.online === '1' && prev !== '1') requestInbox();
+      break;
+    }
     case 'status': onStatus(json(payload), retained); break;
     case 'presence': S.presence = payload.length ? json(payload) : null; renderPresence(); break;
     case 'inbox/from-pet': onInbox(json(payload)); break;
@@ -194,8 +200,18 @@ async function resetEvents() {
 }
 
 // ================= chat =================
+let lastMsgAt = 0;
+let inboxReqAt = 0;
+function requestInbox(force = false) {
+  if (!mqtt.connected) return;
+  const now = Date.now();
+  if (!force && now - inboxReqAt < 4000) return;
+  inboxReqAt = now;
+  mqtt.publish('inbox/req', {}).catch(() => {});
+}
+
 async function saveMsg(m) {
-  m.at = m.at || S.msgs.get(m.id)?.at || Date.now(); // chat order = local arrival order
+  m.at = m.at || S.msgs.get(m.id)?.at || (lastMsgAt = Math.max(Date.now(), lastMsgAt + 1)); // chat order = local arrival order
   S.msgs.set(m.id, m);
   await db.put('msgs', m);
   renderMsg(m);
@@ -216,11 +232,19 @@ function onReceipt(r) {
 function onInbox(m) {
   if (!m || !m.id) return;
   if (m.type === 'text') {
-    if (S.msgs.has(m.id)) return;
+    const prev = S.msgs.get(m.id);
+    if (prev) {
+      if (!prev.unread) enqueue([{ suffix: 'receipt/to-pet', payload: JSON.stringify({ id: m.id, status: 'read', ts: nowSec() }) }]);
+      return;
+    }
     saveMsg({ id: m.id, dir: 'in', type: 'text', text: String(m.text || '').slice(0, 200), ts: m.ts || nowSec(), unread: true });
     notifyIncoming();
   } else if (m.type === 'voice') {
-    if (voiceDone(m.id)) return;
+    if (voiceDone(m.id)) {
+      const prev = S.msgs.get(m.id);
+      if (prev && !prev.unread) enqueue([{ suffix: 'receipt/to-pet', payload: JSON.stringify({ id: m.id, status: 'played', ts: nowSec() }) }]);
+      return;
+    }
     asmPiece(m.id).meta = m;
     asmCheck(m.id);
   }
@@ -289,7 +313,10 @@ function markTextsRead() {
     if (m.dir === 'in' && m.type === 'text' && m.unread) sendMyReceipt(m, 'read');
   }
 }
-document.addEventListener('visibilitychange', markTextsRead);
+document.addEventListener('visibilitychange', () => {
+  markTextsRead();
+  if (document.visibilityState === 'visible') requestInbox();
+});
 
 function sendMyReceipt(m, status) {
   m.unread = false;
@@ -537,7 +564,11 @@ function renderPresence() {
 }
 
 // ================= device =================
-const ANIM_CN = { idle: '发呆', walk: '散步', happy: '开心', sad: '难过', sleep: '睡觉', angry: '生气', eat: '吃饭', wag: '摇尾巴', sit: '坐着', headphone: '听歌', coding: '敲代码', pet: '想你' };
+const ANIM_CN = {
+  idle: '发呆', walk: '散步', happy: '开心', sad: '难过', sleep: '睡觉', angry: '生气', eat: '吃饭',
+  wag: '摇尾巴', sit: '坐着', headphone: '听歌', coding: '敲代码', pet: '想你',
+  work: '上班', game: '打游戏', shower: '洗澡', movie: '看剧', workout: '运动', drink: '喝奶茶', hug: '抱抱',
+};
 const STAT_CN = [['food', '饱食', '🍚'], ['mood', '心情', '😊'], ['energy', '精力', '⚡'], ['love', '亲密', '💗']];
 
 function renderDevice() {
@@ -559,6 +590,7 @@ function renderDevice() {
   }).join('');
   const up = d.uptime ? `${Math.floor(d.uptime / 3600)} 小时 ${Math.floor((d.uptime % 3600) / 60)} 分` : '--';
   $('dev-meta').textContent = `固件 ${d.fw || '?'} · 已运行 ${up} · ${d.time_synced ? '已校时' : '未校时'}`;
+  if (typeof d.push === 'boolean') $('push-state').textContent = d.push ? '（已开启）' : '（未配置）';
 }
 
 const INTERACT = new Set(['pat', 'feed', 'play', 'poke', 'dizzy', 'miss_you', 'read', 'played', 'voice_sent', 'reply_sent', 'wake', 'sleep']);
@@ -583,6 +615,15 @@ document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click
   sendCmd({ cmd: b.dataset.cmd }, msg);
 }));
 $('dev-vol').addEventListener('change', (e) => sendCmd({ cmd: 'volume', value: +e.target.value }, `音量 ${e.target.value}`));
+$('btn-push-save').addEventListener('click', () => {
+  const token = $('push-token').value.trim();
+  const url = `${location.origin}${location.pathname}`;
+  sendCmd(
+    { cmd: 'push_cfg', token, url, test: !!token },
+    token ? '已保存，正在发送测试微信提醒…' : '已关闭微信离线提醒',
+  );
+  if (token) $('push-token').value = '';
+});
 $('btn-ota').addEventListener('click', () => {
   const url = $('ota-url').value.trim();
   if (!/^https?:\/\/\S+/.test(url)) { toast('请输入 http:// 或 https:// 固件地址'); return; }
@@ -678,6 +719,11 @@ function afterEvents(fresh) {
   renderDeviceLast();
   const miss = fresh.filter((e) => e.type === 'miss_you' && e.seq > S.missAck && nowSec() - e.ts < 1800).pop();
   if (miss) showMiss(miss);
+  // If event log reveals device-sent messages missing locally, pull them via inbox/req
+  const missingOut = fresh.some((e) =>
+    (e.type === 'reply_sent' && e.data?.id && !S.msgs.has(e.data.id)) ||
+    (e.type === 'voice_sent' && e.data?.id && !voiceDone(e.data.id)));
+  if (missingOut) requestInbox();
 }
 
 function renderLogSync() {

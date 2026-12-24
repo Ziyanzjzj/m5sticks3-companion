@@ -40,6 +40,7 @@ struct NetCfg {
   size_t n_wifi = 0;
   std::string mqtt_host, mqtt_user, mqtt_pass, pet_id;
   uint16_t mqtt_port = 8883;
+  std::string push_token, push_url;
 };
 
 const NetCfg& cfg();
@@ -50,6 +51,7 @@ const char* active_pet_id();
 void save_wifi(const char* ssid, const char* pass);
 void remove_wifi(size_t idx);
 void save_mqtt(const char* host, uint16_t port, const char* user, const char* pass, const char* pet_id);
+void save_push(const char* token, const char* url = nullptr);
 
 bool portal_active();
 void portal_start();

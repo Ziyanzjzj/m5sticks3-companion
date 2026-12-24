@@ -3,7 +3,7 @@
 // Contract: docs/07-companion-protocol.md
 #pragma once
 
-#define FW_VERSION "2.1.0"
+#define FW_VERSION "2.2.0"
 
 // ---------- MQTT topics (full topic = "pet/" PET_ID "/" <suffix>) ----------
 #define TOPIC_BASE_PREFIX        "pet/"
@@ -13,6 +13,7 @@
 #define T_VOICE_TO      "voice/to-pet"
 #define T_RECEIPT_TO    "receipt/to-pet"
 #define T_LOG_REQ       "log/req"
+#define T_INBOX_REQ     "inbox/req"
 #define T_CMD           "cmd"
 // pet -> phone
 #define T_ONLINE        "online"
@@ -72,3 +73,5 @@
 #define LOW_BATT_REMIND_MS   900000UL  // 15 min
 #define OTA_MIN_BATT_PCT     30
 #define PORTAL_TIMEOUT_MS    300000UL  // 5 min idle auto-exit when WiFi is already saved
+#define PUSH_DEFAULT_URL     "https://ziyanzjzj.github.io/m5sticks3-companion/"
+#define PUSH_MISS_COOLDOWN_MS 15000UL

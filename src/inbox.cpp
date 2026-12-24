@@ -9,6 +9,7 @@
 #include <ArduinoJson.h>
 #include <esp_random.h>
 #include <atomic>
+#include <deque>
 #include <string.h>
 
 namespace inbox {
@@ -31,11 +32,14 @@ std::atomic<bool> g_rec_accept{false};  // callback stores chunks (incl. tail af
 bool g_rec_finishing = false;
 uint32_t g_rec_start = 0;               // press-down time (hold detection - UI_HOLD_MS)
 
-// outgoing voice stream
+// outgoing voice stream (either live from g_rec, or backfilled from LittleFS)
 bool g_sending = false;
+bool g_send_from_file = false;
 char g_send_id[24];
 uint32_t g_send_n = 0;
+uint16_t g_send_sr = VOICE_REC_SR;
 uint16_t g_send_seq = 0, g_send_total = 0;
+std::deque<std::string> g_sync_q;  // un-acked F_OUT ids queued for inbox/req backfill
 
 void receipt(const char* id, const char* status) {
   char b[128];
@@ -169,7 +173,7 @@ void tick_play() {
     g_play_off += n;
   }
   if (g_play_off >= g_play_total && !audio::is_playing() && millis() - g_play_start > 300) {
-    if (!(m->flags & store::F_READ)) {
+    if (!(m->flags & (store::F_OUT | store::F_READ))) {
       m->flags |= store::F_READ;
       store::save();
       receipt(m->id, "played");
@@ -184,17 +188,86 @@ void tick_play() {
 void tick_send() {
   if (!g_sending || !net::connected() || !net::outbox_empty()) return;
   static uint8_t buf[core::WUF2_HDR + 2048];
+  static int16_t fbuf[1024];
+  store::Msg* fm = g_send_from_file ? store::find(g_send_id) : nullptr;
+  if (g_send_from_file && (!fm || !(fm->flags & store::F_FILE))) {
+    g_sending = false;
+    g_send_from_file = false;
+    return;
+  }
   for (int k = 0; k < 4 && g_send_seq < g_send_total; k++) {
     uint32_t off = (uint32_t)g_send_seq * 1024;
     uint32_t n = min<uint32_t>(1024, g_send_n - off);
-    size_t len = core::wuf2_build(buf, sizeof buf, VOICE_REC_SR, g_send_seq, g_send_total,
-                                  g_send_id, g_rec + off, n);
+    const int16_t* pcm = g_rec + off;
+    if (g_send_from_file) {
+      n = store::voice_read(*fm, off, fbuf, n);
+      if (!n) { g_send_seq = g_send_total; break; }
+      pcm = fbuf;
+    }
+    size_t len = core::wuf2_build(buf, sizeof buf, g_send_sr, g_send_seq, g_send_total,
+                                  g_send_id, pcm, n);
     if (!net::publish(T_VOICE_FROM, buf, len)) return;
     g_send_seq++;
   }
   if (g_send_seq >= g_send_total) {
+    Serial.printf("[inbox] voice %s %s (%u chunks)\n", g_send_id,
+                  g_send_from_file ? "backfilled" : "sent", g_send_total);
     g_sending = false;
-    Serial.printf("[inbox] voice %s sent (%u chunks)\n", g_send_id, g_send_total);
+    g_send_from_file = false;
+  }
+}
+
+void on_inbox_req(const uint8_t*, size_t) {
+  int queued = 0;
+  for (int i = 0; i < store::count(); i++) {
+    const store::Msg& m = store::at(i);
+    if (!(m.flags & store::F_OUT) || (m.flags & store::F_READ)) continue;
+    if (m.type == store::T_VOICE && (!(m.flags & store::F_FILE) || m.vbytes == 0)) continue;
+    if (g_sending && !strcmp(g_send_id, m.id)) continue;
+    bool dup = false;
+    for (const auto& q : g_sync_q) if (q == m.id) { dup = true; break; }
+    if (!dup) { g_sync_q.push_back(m.id); queued++; }
+  }
+  Serial.printf("[inbox] inbox/req -> queued %d un-acked msgs\n", queued);
+}
+
+void tick_sync() {
+  if (g_sending || g_rec_on || g_rec_finishing || g_sync_q.empty() ||
+      !net::connected() || !net::outbox_empty()) return;
+  std::string id = g_sync_q.front();
+  g_sync_q.pop_front();
+  store::Msg* m = store::find(id.c_str());
+  if (!m || !(m->flags & store::F_OUT) || (m->flags & store::F_READ)) return;
+  if (m->type == store::T_TEXT) {
+    JsonDocument d;
+    d["id"] = m->id;
+    d["type"] = "text";
+    d["text"] = m->text;
+    d["ts"] = m->ts;
+    d["show_at"] = 0;
+    std::string s;
+    serializeJson(d, s);
+    net::post(T_INBOX_FROM, s);
+  } else if (m->type == store::T_VOICE && (m->flags & store::F_FILE) && m->vbytes > 0) {
+    strncpy(g_send_id, m->id, sizeof g_send_id - 1);
+    g_send_id[sizeof g_send_id - 1] = 0;
+    g_send_n = m->vbytes / 2;
+    g_send_sr = core::valid_sr(m->sr) ? m->sr : VOICE_REC_SR;
+    g_send_total = (g_send_n + 1023) / 1024;
+    g_send_seq = 0;
+    g_send_from_file = true;
+    g_sending = true;
+    JsonDocument d;
+    d["id"] = m->id;
+    d["type"] = "voice";
+    d["dur_ms"] = m->dur_ms;
+    d["sr"] = g_send_sr;
+    d["chunks"] = g_send_total;
+    d["ts"] = m->ts;
+    d["show_at"] = 0;
+    std::string s;
+    serializeJson(d, s);
+    net::post(T_INBOX_FROM, s);
   }
 }
 
@@ -227,6 +300,7 @@ void begin() {
   net::on(T_INBOX_TO, on_inbox);
   net::on(T_VOICE_TO, on_voice);
   net::on(T_RECEIPT_TO, on_receipt);
+  net::on(T_INBOX_REQ, on_inbox_req);
 }
 
 void tick() {
@@ -237,6 +311,7 @@ void tick() {
   tick_play();
   if (g_rec_on && (g_rec_n.load() >= REC_CAP || now - g_rec_start >= VOICE_MAX_MS + UI_HOLD_MS + 500)) rec_finish();
   tick_finish();
+  tick_sync();
   tick_send();
 }
 
@@ -321,10 +396,19 @@ void send_reply(const char* text) {
   add_sent(id.c_str(), store::T_TEXT, text, 0);
   pet::event(core::EV_REPLY_SENT, id.c_str(), text);
   pet::interacted();
+  char body[160];
+  snprintf(body, sizeof body, "「%s」", text);
+  push::notify("💬 小分身发来消息", body);
   ui::toast("已发送", 2000);
 }
 
 bool rec_start() {
+  if (g_sending && g_send_from_file) {
+    // Pause file backfill so user can record immediately
+    g_sync_q.push_front(g_send_id);
+    g_sending = false;
+    g_send_from_file = false;
+  }
   if (g_sending || g_rec_on || g_rec_finishing || !g_rec) {
     if (g_sending) ui::toast("上一条还在发送", 2000);
     return false;
@@ -363,8 +447,10 @@ void tick_finish() {
   strncpy(g_send_id, id.c_str(), sizeof g_send_id - 1);
   g_send_id[sizeof g_send_id - 1] = 0;
   g_send_n = n;
+  g_send_sr = VOICE_REC_SR;
   g_send_total = (n + 1023) / 1024;
   g_send_seq = 0;
+  g_send_from_file = false;
   g_sending = true;
   uint32_t dur = n * 1000ULL / VOICE_REC_SR;
   JsonDocument d;
@@ -378,15 +464,20 @@ void tick_finish() {
   std::string s;
   serializeJson(d, s);
   net::post(T_INBOX_FROM, s);
-  add_sent(g_send_id, store::T_VOICE, "", dur);
+  store::Msg* saved = add_sent(g_send_id, store::T_VOICE, "", dur);
+  if (saved && store::voice_write(*saved, g_rec, n)) store::save();
   pet::event(core::EV_VOICE_SENT, g_send_id, "", dur);
   pet::voice_sent();
+  char title[64];
+  snprintf(title, sizeof title, "🎙 小分身发来语音（%u秒）",
+           (unsigned)max<uint32_t>(1, (dur + 500) / 1000));
+  push::notify(title, "点开小分身网页即可自动同步并收听语音～");
   ui::toast("已发送", 2000);
 }
 }  // namespace
 
 bool recording() { return g_rec_on; }
 uint32_t rec_ms() { return g_rec_on ? millis() - g_rec_start : 0; }
-bool sending() { return g_sending; }
+bool sending() { return g_sending || !g_sync_q.empty(); }
 
 }  // namespace inbox

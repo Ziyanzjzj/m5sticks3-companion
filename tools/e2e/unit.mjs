@@ -32,6 +32,10 @@ assert.equal(P.presenceFor('sleep', undefined, now).until, Math.floor(new Date(2
 assert.equal(P.presenceFor('rest', 0, now).until, 0);
 assert.equal(P.presenceFor('bogus', undefined, now).act, 'idle');
 assert.deepEqual(P.presenceFor('free', undefined, now), { mode: 'free', since: s });
+// all 18 acts have unique animations (no duplicates)
+const anims = P.ACTS.map((a) => a.anim);
+assert.equal(P.ACTS.length, 18);
+assert.equal(new Set(anims).size, 18);
 
 // schedule labels
 const at = (d, h, m = 0) => Math.floor(new Date(2026, 10, 10 + d, h, m) / 1000);

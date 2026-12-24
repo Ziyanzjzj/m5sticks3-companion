@@ -126,6 +126,14 @@
         </div>
         <label class="vol-row">🔈 <input type="range" id="dev-vol" min="0" max="255" step="5" value="160" /> 🔊</label>
       </div>
+      <details class="card ota-card" id="push-card">
+        <summary>微信离线提醒 <small id="push-state" class="muted">（未配置）</small></summary>
+        <div class="ota-body">
+          <input id="push-token" type="text" placeholder="PushPlus token 或 Server酱 SCT..." autocomplete="off" />
+          <button type="button" id="btn-push-save" class="btn btn-primary btn-sm">保存并测试</button>
+        </div>
+        <p class="hint">配置后，对方在设备发语音、回复或按「想你」时，设备会自动发微信提醒（支持 PushPlus / Server酱 / Bark）。留空保存可关闭。</p>
+      </details>
       <details class="card ota-card">
         <summary>固件远程升级 (OTA)</summary>
         <div class="ota-body">

@@ -30,6 +30,13 @@ static const AnimDef DEFS[core::A_COUNT] = {
   {&AV_HEADPHONE, 9, nullptr,  0},
   {&AV_CODING,    9, nullptr,  0},
   {&AV_PET,      12, nullptr,  0},
+  {&AV_WORK,      8, nullptr,  0},
+  {&AV_GAME,      6, nullptr,  0},
+  {&AV_SHOWER,    8, nullptr,  0},
+  {&AV_MOVIE,     9, nullptr,  0},
+  {&AV_WORKOUT,   6, nullptr,  0},
+  {&AV_DRINK,     8, nullptr,  0},
+  {&AV_HUG,       8, nullptr,  0},
 };
 
 // Draws 1:1 native PackBits-RLE frame bottom-centred on `baseline`; returns top y.

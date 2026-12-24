@@ -8,7 +8,8 @@ namespace core {
 
 static const char* const ANIM_NAMES[A_COUNT] = {
   "idle", "walk", "happy", "sad", "sleep", "angry", "eat",
-  "wag", "sit", "headphone", "coding", "pet" };
+  "wag", "sit", "headphone", "coding", "pet",
+  "work", "game", "shower", "movie", "workout", "drink", "hug" };
 const char* anim_name(Anim a) { return a < A_COUNT ? ANIM_NAMES[a] : "idle"; }
 
 // ---------- message id ----------
@@ -239,18 +240,21 @@ uint32_t catchup_seconds(uint32_t now_ts, uint32_t uptime_s, uint32_t saved_ts) 
 // ---------- presence ----------
 struct ActInfo { const char* act; const char* label; Anim anim; };
 static const ActInfo ACTS[] = {
-  {"eat", "我在吃饭", A_EAT},       {"work", "我在上班", A_CODING},
-  {"code", "我在写代码", A_CODING},  {"commute", "我在路上", A_WALK},
-  {"music", "我在听歌", A_HEADPHONE}, {"rest", "我在休息", A_SIT},
-  {"sleep", "我睡啦", A_SLEEP},      {"miss", "想你了", A_PET},
-  {"happy", "好开心", A_HAPPY},      {"sad", "有点难过", A_SAD},
-  {"angry", "哼", A_ANGRY},          {"idle", "在发呆", A_SIT},
+  {"eat", "我在吃饭", A_EAT},         {"drink", "在喝奶茶", A_DRINK},
+  {"work", "我在上班", A_WORK},       {"code", "我在写代码", A_CODING},
+  {"commute", "我在路上", A_WALK},    {"music", "我在听歌", A_HEADPHONE},
+  {"game", "打游戏中", A_GAME},       {"movie", "在看剧", A_MOVIE},
+  {"workout", "在运动", A_WORKOUT},   {"shower", "在洗澡", A_SHOWER},
+  {"rest", "我在休息", A_SIT},        {"sleep", "我睡啦", A_SLEEP},
+  {"miss", "想你了", A_PET},          {"hug", "抱抱", A_HUG},
+  {"happy", "好开心", A_HAPPY},       {"sad", "有点难过", A_SAD},
+  {"angry", "哼", A_ANGRY},           {"idle", "在发呆", A_IDLE},
 };
 static const ActInfo* find_act(const char* a) {
   if (a) for (auto& x : ACTS) if (!strcmp(x.act, a)) return &x;
   return nullptr;
 }
-Anim act_anim(const char* a) { const ActInfo* x = find_act(a); return x ? x->anim : A_SIT; }
+Anim act_anim(const char* a) { const ActInfo* x = find_act(a); return x ? x->anim : A_IDLE; }
 const char* act_label(const char* a) { const ActInfo* x = find_act(a); return x ? x->label : "在发呆"; }
 
 void presence_set(Presence& p, const char* mode, const char* act, const char* label,
@@ -345,7 +349,7 @@ bool is_placeholder_cred(const char* s) {
   if (!s || !*s) return true;
   static const char* const PH[] = {
     "your-ssid", "your-password", "your-mqtt-user", "your-mqtt-pass",
-    "xxxxxxxx.s1.eu.hivemq.cloud"
+    "xxxxxxxx.s1.eu.hivemq.cloud", "your-push-token"
   };
   for (const char* p : PH) if (!strcmp(s, p)) return true;
   return false;
@@ -381,6 +385,50 @@ std::string html_escape(const char* s) {
     }
   }
   return out;
+}
+
+PushTarget parse_push_config(const char* raw) {
+  PushTarget t;
+  if (!raw) return t;
+  while (*raw == ' ' || *raw == '\t' || *raw == '\r' || *raw == '\n') raw++;
+  size_t len = strlen(raw);
+  while (len && (raw[len - 1] == ' ' || raw[len - 1] == '\t' || raw[len - 1] == '\r' || raw[len - 1] == '\n')) len--;
+  if (!len || len > 240) return t;
+  std::string s(raw, len);
+  if (is_placeholder_cred(s.c_str())) return t;
+  // Reject whitespace/control chars
+  for (unsigned char c : s) if (c <= 0x20 || c >= 0x7F) return t;
+
+  if (!strncmp(s.c_str(), "https://", 8) || !strncmp(s.c_str(), "http://", 7)) {
+    if (!valid_ota_url(s.c_str())) return t;
+    if (s.find("sctapi.ftqq.com") != std::string::npos) {
+      t.kind = PUSH_SERVERCHAN;
+      t.endpoint = s;
+    } else {
+      t.kind = PUSH_WEBHOOK;
+      t.endpoint = s;
+    }
+    return t;
+  }
+  // Server酱 SendKey starts with "SCT" (e.g. SCT123456T...)
+  if (s.size() >= 8 && !strncmp(s.c_str(), "SCT", 3)) {
+    t.kind = PUSH_SERVERCHAN;
+    t.endpoint = "https://sctapi.ftqq.com/" + s + ".send";
+    return t;
+  }
+  // PushPlus token (plain alphanumeric/dash/underscore, >= 8 chars)
+  if (s.size() >= 8) {
+    for (unsigned char c : s) {
+      bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == '_' || c == '-';
+      if (!ok) return t;
+    }
+    t.kind = PUSH_PUSHPLUS;
+    t.endpoint = "https://www.pushplus.plus/send";
+    t.token = s;
+    return t;
+  }
+  return t;
 }
 
 }  // namespace core

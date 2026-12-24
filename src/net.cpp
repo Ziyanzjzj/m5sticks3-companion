@@ -23,7 +23,7 @@ void on_cfg_changed();
 namespace {
 
 struct Sub { const char* suffix; Handler handler; };
-constexpr size_t kMaxSubs = 8;
+constexpr size_t kMaxSubs = 12;
 Sub g_subs[kMaxSubs];
 size_t g_n_subs = 0;
 
@@ -78,6 +78,8 @@ void loadCfg() {
     g_cfg.mqtt_user = p.getString("m_user", "").c_str();
     g_cfg.mqtt_pass = p.getString("m_pass", "").c_str();
     g_cfg.pet_id    = p.getString("pet_id", "").c_str();
+    g_cfg.push_token = p.getString("p_tok", "").c_str();
+    g_cfg.push_url   = p.getString("p_url", "").c_str();
     p.end();
   }
   // Fallback WiFi from secrets.h when configured (not placeholder)
@@ -94,6 +96,10 @@ void loadCfg() {
   if (g_cfg.mqtt_user.empty()) g_cfg.mqtt_user = MQTT_USER;
   if (g_cfg.mqtt_pass.empty()) g_cfg.mqtt_pass = MQTT_PASS;
   if (g_cfg.pet_id.empty())    g_cfg.pet_id    = PET_ID;
+#ifdef PUSH_TOKEN
+  if (g_cfg.push_token.empty()) g_cfg.push_token = PUSH_TOKEN;
+#endif
+  if (g_cfg.push_url.empty()) g_cfg.push_url = PUSH_DEFAULT_URL;
   syncMqttServer();
 }
 
@@ -334,6 +340,23 @@ void save_mqtt(const char* host, uint16_t port, const char* user, const char* pa
   }
   syncMqttServer();
   on_cfg_changed();
+}
+
+void save_push(const char* token, const char* url) {
+  Preferences p;
+  if (p.begin("netcfg", false)) {
+    if (token) {
+      g_cfg.push_token = std::string(token, strnlen(token, 240));
+      p.putString("p_tok", g_cfg.push_token.c_str());
+    }
+    if (url) {
+      std::string u(url, strnlen(url, 240));
+      if (u.empty()) u = PUSH_DEFAULT_URL;
+      g_cfg.push_url = u;
+      p.putString("p_url", g_cfg.push_url.c_str());
+    }
+    p.end();
+  }
 }
 
 void begin() {

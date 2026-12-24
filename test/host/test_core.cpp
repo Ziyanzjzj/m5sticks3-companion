@@ -317,9 +317,13 @@ static bool test_presence() {
   CHECK(!presence_expired(p, 500, false));   // unsynced: keep
   presence_set(p, "sync", "work", "", 100, 0);
   CHECK(!presence_expired(p, 99999999, true));   // until=0 manual
-  CHECK(act_anim("work") == A_CODING && act_anim("music") == A_HEADPHONE && act_anim("commute") == A_WALK);
+  CHECK(act_anim("work") == A_WORK && act_anim("code") == A_CODING &&
+        act_anim("music") == A_HEADPHONE && act_anim("commute") == A_WALK);
+  CHECK(act_anim("game") == A_GAME && act_anim("shower") == A_SHOWER &&
+        act_anim("movie") == A_MOVIE && act_anim("workout") == A_WORKOUT &&
+        act_anim("drink") == A_DRINK && act_anim("hug") == A_HUG);
   presence_set(p, "sync", "dance", "", 1, 0);    // unknown -> idle
-  CHECK(!strcmp(p.act, "idle") && act_anim(p.act) == A_SIT && !strcmp(p.label, "在发呆"));
+  CHECK(!strcmp(p.act, "idle") && act_anim(p.act) == A_IDLE && !strcmp(p.label, "在发呆"));
   presence_set(p, "sync", "sleep", "晚安呀", 1, 0);
   CHECK(!strcmp(p.label, "晚安呀") && act_anim(p.act) == A_SLEEP);
   presence_set(p, "free", nullptr, nullptr, 5, 0);
@@ -430,6 +434,23 @@ static bool test_portal_and_ota_helpers() {
   CHECK(html_escape("<script>\"a\"&'b'</script>") ==
         "&lt;script&gt;&quot;a&quot;&amp;&#39;b&#39;&lt;/script&gt;");
   CHECK(html_escape("normal-WiFi_5G") == "normal-WiFi_5G");
+
+  // push config parser: PushPlus token, ServerChan SendKey, webhook/Bark URL, invalid
+  CHECK(parse_push_config(nullptr).kind == PUSH_NONE);
+  CHECK(parse_push_config("").kind == PUSH_NONE);
+  CHECK(parse_push_config("your-push-token").kind == PUSH_NONE);
+  CHECK(parse_push_config("short").kind == PUSH_NONE);
+  auto pp = parse_push_config("a1b2c3d4e5f6g7h8");
+  CHECK(pp.kind == PUSH_PUSHPLUS && pp.token == "a1b2c3d4e5f6g7h8" &&
+        pp.endpoint == "https://www.pushplus.plus/send");
+  auto sc = parse_push_config("SCT123456Tabcdef");
+  CHECK(sc.kind == PUSH_SERVERCHAN &&
+        sc.endpoint == "https://sctapi.ftqq.com/SCT123456Tabcdef.send");
+  auto sc_url = parse_push_config("https://sctapi.ftqq.com/SCT999.send");
+  CHECK(sc_url.kind == PUSH_SERVERCHAN && sc_url.endpoint == "https://sctapi.ftqq.com/SCT999.send");
+  auto wh = parse_push_config("https://api.day.app/MyBarkKey123");
+  CHECK(wh.kind == PUSH_WEBHOOK && wh.endpoint == "https://api.day.app/MyBarkKey123");
+  CHECK(parse_push_config("bad token with space").kind == PUSH_NONE);
   return true;
 }
 

@@ -1,8 +1,11 @@
 // sw.js — app shell cache. Network-first for our files (updates show up on next load),
 // cache-first for the pinned (immutable) mqtt.js CDN build. Bump CACHE when the shell list changes.
-const CACHE = 'companion-shell-v9';
+const CACHE = 'companion-shell-v10';
 const MQTT_CDN = 'https://unpkg.com/mqtt@5.15.2/dist/mqtt.min.js';
-const ANIMS = ['idle', 'walk', 'happy', 'sad', 'sleep', 'angry', 'eat', 'wag', 'sit', 'headphone', 'coding', 'pet'];
+const ANIMS = [
+  'idle', 'walk', 'happy', 'sad', 'sleep', 'angry', 'eat', 'wag', 'sit', 'headphone', 'coding', 'pet',
+  'work', 'game', 'shower', 'movie', 'workout', 'drink', 'hug',
+];
 const SHELL = [
   './', './index.html', './app.js', './mqtt-client.js', './audio-engine.js', './protocol.js', './db.js',
   './style.css', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',

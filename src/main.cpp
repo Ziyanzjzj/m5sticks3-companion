@@ -19,6 +19,7 @@ void setup() {
 
   store::begin();
   net::begin();
+  push::begin();
   buddy::begin();
   audio::begin();
   pet::begin();

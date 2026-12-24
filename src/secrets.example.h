@@ -14,3 +14,7 @@
 
 // ---- Pet identity (becomes part of every topic, e.g. pet/<PET_ID>/cmd) ----
 #define PET_ID           "puppy01"
+
+// ---- Optional WeChat Push (PushPlus token, Server酱 SCT... SendKey, or Webhook URL) ----
+// Leave empty to configure later via PWA "设备" page or SoftAP portal (192.168.4.1).
+#define PUSH_TOKEN       ""

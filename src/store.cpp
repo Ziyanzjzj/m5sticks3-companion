@@ -76,10 +76,10 @@ void remove(int i) {
 
 Msg* add(const Msg& m) {
   if (g_n >= MAX_MSGS) {
-    // prefer evicting the oldest already-handled message
+    // prefer evicting the oldest already-read/acked message (keep un-acked F_OUT for phone backfill)
     int victim = 0;
     for (int i = 0; i < g_n; i++)
-      if ((g_msgs[i].flags & (F_OUT | F_READ))) { victim = i; break; }
+      if (g_msgs[i].flags & F_READ) { victim = i; break; }
     remove(victim);
   }
   g_msgs[g_n] = m;
@@ -112,12 +112,12 @@ bool voice_write(Msg& m, const int16_t* pcm, size_t n) {
   uint32_t need = n * 2;
   if (need > VOICE_BUDGET_BYTES) return false;
   while (voice_bytes_used() + need > VOICE_BUDGET_BYTES) {
-    // prefer the oldest already-played voice; keep the record, drop the audio
+    // prefer the oldest already-played/acked voice; keep un-acked outgoing voice for phone backfill
     int victim = -1;
     for (int pass = 0; pass < 2 && victim < 0; pass++)
       for (int i = 0; i < g_n; i++)
         if ((g_msgs[i].flags & F_FILE) && &g_msgs[i] != &m &&
-            (pass || (g_msgs[i].flags & (F_READ | F_OUT)))) { victim = i; break; }
+            (pass || (g_msgs[i].flags & F_READ))) { victim = i; break; }
     if (victim < 0) break;
     Msg& v = g_msgs[victim];
     Serial.printf("[store] evict voice audio %s\n", v.id);

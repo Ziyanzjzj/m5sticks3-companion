@@ -128,3 +128,11 @@ void tick();
 bool active();
 
 }  // namespace ota
+
+namespace push {
+
+void begin();
+void notify(const char* title, const char* body);
+bool configured();
+
+}  // namespace push

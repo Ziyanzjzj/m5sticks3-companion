@@ -11,7 +11,9 @@ namespace core {
 
 // ---------- avatar animations (§4) ----------
 enum Anim : uint8_t { A_IDLE, A_WALK, A_HAPPY, A_SAD, A_SLEEP, A_ANGRY, A_EAT,
-                      A_WAG, A_SIT, A_HEADPHONE, A_CODING, A_PET, A_COUNT };
+                      A_WAG, A_SIT, A_HEADPHONE, A_CODING, A_PET,
+                      A_WORK, A_GAME, A_SHOWER, A_MOVIE, A_WORKOUT, A_DRINK, A_HUG,
+                      A_COUNT };
 const char* anim_name(Anim a);
 
 // ---------- message id (§1) ----------
@@ -172,9 +174,17 @@ struct LowBattFsm {
   LowBattEv update(uint32_t now, int pct, bool charging);
 };
 
-// ---------- portal / OTA validation helpers ----------
+// ---------- portal / OTA / push validation helpers ----------
 bool is_placeholder_cred(const char* s);
 bool valid_ota_url(const char* url);
 std::string html_escape(const char* s);
+
+enum PushKind : uint8_t { PUSH_NONE, PUSH_PUSHPLUS, PUSH_SERVERCHAN, PUSH_WEBHOOK };
+struct PushTarget {
+  PushKind kind = PUSH_NONE;
+  std::string endpoint;  // full HTTP(S) URL to POST to
+  std::string token;     // PushPlus token (when kind == PUSH_PUSHPLUS)
+};
+PushTarget parse_push_config(const char* raw);
 
 }  // namespace core
