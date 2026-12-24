@@ -3,7 +3,7 @@
 // Contract: docs/07-companion-protocol.md
 #pragma once
 
-#define FW_VERSION "2.0.0"
+#define FW_VERSION "2.1.0"
 
 // ---------- MQTT topics (full topic = "pet/" PET_ID "/" <suffix>) ----------
 #define TOPIC_BASE_PREFIX        "pet/"
@@ -65,3 +65,10 @@
 #define MOTION_POKE_COOLDOWN 2000
 #define FACEDOWN_Z           -0.8f
 #define FACEDOWN_HOLD_MS     5000
+
+// ---------- Power / OTA / Portal ----------
+#define LOW_BATT_PCT         15
+#define LOW_BATT_CLEAR_PCT   20
+#define LOW_BATT_REMIND_MS   900000UL  // 15 min
+#define OTA_MIN_BATT_PCT     30
+#define PORTAL_TIMEOUT_MS    300000UL  // 5 min idle auto-exit when WiFi is already saved

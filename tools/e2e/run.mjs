@@ -532,6 +532,36 @@ await check('device seq reset (log wiped) → phone clears and backfills', async
   return 'lastSeq 6, 3 events';
 });
 
+await check('low_battery event + device low-batt highlight + #cfg hash import', async () => {
+  dev.status.battery = 12; dev.status.charging = false;
+  dev.pubStatus();
+  dev.event('low_battery', { battery: 12 });
+  await tab('device');
+  await waitFor(async () => page.$eval('#dev-batt', (e) => e.closest('.tile')?.classList.contains('tile-warn')), 5000, 'tile-warn');
+  await tab('log');
+  await waitFor(async () => (await page.$$eval('#timeline .ev', (els) => els.map((e) => e.textContent))).some((t) => t.includes('电量偏低')), 5000, 'low_battery row');
+  // Test #cfg= one-tap config import in a fresh page
+  const hash = await page.evaluate(async () => {
+    const P = await import('./protocol.js');
+    return P.encodeCfgHash({ broker: window.__companion.S.cfg.broker, username: '', password: '', petId: 'e2e01', who: '她' });
+  });
+  const pg2 = await browser.newPage();
+  await pg2.setBypassServiceWorker(true);
+  await pg2.setRequestInterception(true);
+  pg2.on('request', (req) => {
+    if (req.url() === MQTT_CDN) req.respond({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(MQTT_LOCAL) });
+    else req.continue();
+  });
+  await pg2.goto(BASE + '#cfg=' + hash);
+  await pg2.waitForSelector('body[data-conn="connected"]', { timeout: 8000 });
+  const hAfter = await pg2.evaluate(() => location.hash);
+  assert(hAfter === '', 'hash not stripped: ' + hAfter);
+  await pg2.close();
+  dev.status.battery = 84;
+  dev.pubStatus();
+  return 'tile-warn + timeline + #cfg= stripped';
+});
+
 await check('service worker serves the shell offline (incl. URL with query)', async () => {
   const pg = await browser.newPage();
   await pg.setViewport({ width: 390, height: 844 });

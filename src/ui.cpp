@@ -20,7 +20,7 @@ M5Canvas& C = g_buddy_canvas;
 const int W = 135, H = 240, TOP_H = 16, BOT_Y = 226;
 
 enum Page { P_PET, P_INBOX, P_STATUS, P_DETAIL };
-enum Menu { M_NONE, M_INTERACT, M_REPLY };
+enum Menu { M_NONE, M_INTERACT, M_REPLY, M_SYSTEM };
 Page g_page = P_PET;
 Menu g_menu = M_NONE;
 int g_menu_cur = 0;
@@ -28,6 +28,7 @@ uint32_t g_menu_ms = 0;
 
 const char* const INTERACT_ITEMS[] = {"喂饭", "零食", "玩球"};
 const char* const REPLY_ITEMS[] = {"收到啦", "好哒", "想你啦", "晚安", "抱抱"};
+const char* const SYSTEM_ITEMS[] = {"WiFi 配网", "重启设备"};
 
 int g_list_cur = 0;
 char g_detail_id[24] = "";
@@ -133,7 +134,7 @@ void open_detail(store::Msg* m) {
 }
 
 void open_menu(Menu m) { g_menu = m; g_menu_cur = 0; g_menu_ms = millis(); }
-int menu_len() { return g_menu == M_INTERACT ? 3 : g_menu == M_REPLY ? 5 : 0; }
+int menu_len() { return g_menu == M_INTERACT ? 3 : g_menu == M_REPLY ? 5 : g_menu == M_SYSTEM ? 2 : 0; }
 
 // ---------- input ----------
 void on_a(core::BtnEv e) {
@@ -150,8 +151,16 @@ void on_a(core::BtnEv e) {
       if (g_menu_cur == 0) pet::feed(false);
       else if (g_menu_cur == 1) pet::feed(true);
       else pet::play_ball();
-    } else {
+    } else if (m == M_REPLY) {
       inbox::send_reply(REPLY_ITEMS[g_menu_cur]);
+    } else if (m == M_SYSTEM) {
+      if (g_menu_cur == 0) {
+        net::portal_start();
+      } else {
+        toast("重启中...", 1000);
+        delay(300);
+        ESP.restart();
+      }
     }
     return;
   }
@@ -205,6 +214,7 @@ void on_b(core::BtnEv e) {
   } else if (e == core::B_HOLD) {
     if (g_page == P_PET) open_menu(M_INTERACT);
     else if (g_page == P_DETAIL) open_menu(M_REPLY);
+    else if (g_page == P_STATUS) open_menu(M_SYSTEM);
   }
 }
 
@@ -248,13 +258,28 @@ void tick_input(uint32_t now) {
     }
   }
   if (g_swallow_a) { if (!pa) g_swallow_a = false; g_a.reset(); }
-  else on_a(g_a.update(pa, now, false, UI_HOLD_MS, UI_DOUBLE_MS));
+  else if (!net::portal_active()) on_a(g_a.update(pa, now, false, UI_HOLD_MS, UI_DOUBLE_MS));
   if (g_swallow_b) { if (!pb) g_swallow_b = false; g_b.reset(); }
-  else on_b(g_b.update(pb, now, true, UI_HOLD_MS, UI_DOUBLE_MS));
+  else {
+    core::BtnEv eb = g_b.update(pb, now, true, UI_HOLD_MS, UI_DOUBLE_MS);
+    if (net::portal_active()) {
+      if (eb == core::B_CLICK || eb == core::B_DOUBLE) {
+        net::portal_stop();
+        go(P_PET);
+      }
+    } else {
+      on_b(eb);
+    }
+  }
   if (!inbox::recording()) buddy::set_override(-1);
 }
 
 void tick_timers(uint32_t now) {
+  if (net::portal_active()) {
+    g_last_input = now;
+    if (g_dim) wake();
+    return;
+  }
   if (g_menu != M_NONE && now - g_menu_ms >= UI_MENU_TIMEOUT_MS) g_menu = M_NONE;
   bool busy = inbox::recording() || (g_page == P_DETAIL && inbox::is_playing(detail_msg()));
   if (busy) g_last_input = now;
@@ -488,7 +513,8 @@ void draw_status() {
   snprintf(b, sizeof b, "电量 %d%%%s", pct, chg ? " 充电中" : "");
   text(b, 4, y, BUDDY_WHITE); y += 15;
   if (net::rssi()) snprintf(b, sizeof b, "WiFi %ddBm %s", net::rssi(), net::connected() ? "在线" : "离线");
-  else snprintf(b, sizeof b, "WiFi 未连接");
+  else if (net::wifi_configured()) snprintf(b, sizeof b, "WiFi 连接中");
+  else snprintf(b, sizeof b, "WiFi 未配置");
   text(b, 4, y, net::connected() ? BUDDY_WHITE : BUDDY_RED); y += 15;
   if (pet::time_synced()) {
     time_t t = time(nullptr);
@@ -499,16 +525,35 @@ void draw_status() {
     snprintf(b, sizeof b, "时间未校准");
   }
   text(b, 4, y, BUDDY_WHITE);
+  text("长按B 配网/系统", W / 2, BOT_Y - 16, BUDDY_DIM, top_center);
+}
+
+void draw_portal() {
+  draw_top("WiFi 配网");
+  C.drawFastHLine(0, TOP_H, W, 0x2945);
+  int y = 26;
+  text("1. 手机连接热点:", 6, y, BUDDY_DIM); y += 18;
+  C.fillRoundRect(6, y, W - 12, 22, 4, 0x2945);
+  text(fit(net::portal_ssid(), W - 20).c_str(), W / 2, y + 4, BUDDY_YEL, top_center); y += 30;
+  text("2. 浏览器会自动弹出", 6, y, BUDDY_DIM); y += 16;
+  text("或访问:", 6, y, BUDDY_DIM); y += 16;
+  text(net::portal_ip(), W / 2, y, BUDDY_CYAN, top_center); y += 26;
+  char b[32];
+  snprintf(b, sizeof b, "已连手机: %d", net::portal_clients());
+  text(b, W / 2, y, BUDDY_GREEN, top_center); y += 22;
+  text("保存后自动连网", W / 2, y, BUDDY_DIM, top_center);
+  text("按 B 键退出", W / 2, BOT_Y - 18, BUDDY_WHITE, top_center);
 }
 
 void draw_menu() {
   if (g_menu == M_NONE) return;
-  const char* const* items = g_menu == M_INTERACT ? INTERACT_ITEMS : REPLY_ITEMS;
+  const char* const* items = g_menu == M_INTERACT ? INTERACT_ITEMS : g_menu == M_REPLY ? REPLY_ITEMS : SYSTEM_ITEMS;
+  const char* title = g_menu == M_INTERACT ? "互动" : g_menu == M_REPLY ? "快捷回复" : "系统";
   int n = menu_len();
   const int IH = 18, w = 104, h = 20 + n * IH, x = (W - w) / 2, y = (H - h) / 2;
   C.fillRoundRect(x, y, w, h, 6, 0x18E3);
   C.drawRoundRect(x, y, w, h, 6, BUDDY_YEL);
-  text(g_menu == M_INTERACT ? "互动" : "快捷回复", W / 2, y + 3, BUDDY_YEL, top_center);
+  text(title, W / 2, y + 3, BUDDY_YEL, top_center);
   for (int i = 0; i < n; i++) {
     int iy = y + 18 + i * IH;
     if (i == g_menu_cur) C.fillRoundRect(x + 4, iy, w - 8, IH - 2, 3, BUDDY_HEART);
@@ -518,11 +563,15 @@ void draw_menu() {
 
 void render(uint32_t now) {
   C.fillSprite(BUDDY_BG);
-  if (inbox::recording() || g_page == P_PET) draw_pet(now);
-  else if (g_page == P_INBOX) draw_inbox();
-  else if (g_page == P_STATUS) draw_status();
-  else draw_detail(now);
-  draw_menu();
+  if (net::portal_active()) {
+    draw_portal();
+  } else {
+    if (inbox::recording() || g_page == P_PET) draw_pet(now);
+    else if (g_page == P_INBOX) draw_inbox();
+    else if (g_page == P_STATUS) draw_status();
+    else draw_detail(now);
+    draw_menu();
+  }
   draw_bottom();
   C.pushSprite(0, 0);
 }
@@ -554,6 +603,30 @@ void notify_new() {
   g_flash_until = now + 3000;
   g_remind_n = 0;
   g_next_remind = now + UI_REMIND_EVERY_MS;
+}
+
+void notify_low_battery(int pct) {
+  wake();
+  chime();
+  char b[40];
+  snprintf(b, sizeof b, "电量低(%d%%) 快充电~", pct);
+  toast(b, 5000);
+}
+
+void draw_ota(int pct, const char* msg) {
+  C.fillSprite(BUDDY_BG);
+  draw_top("固件升级");
+  C.drawFastHLine(0, TOP_H, W, 0x2945);
+  char b[16];
+  snprintf(b, sizeof b, "%d%%", pct);
+  text(b, W / 2, 76, BUDDY_YEL, top_center);
+  C.drawRect(14, 102, W - 28, 12, BUDDY_DIM);
+  int w = (W - 30) * (pct < 0 ? 0 : pct > 100 ? 100 : pct) / 100;
+  if (w > 0) C.fillRect(15, 103, w, 10, BUDDY_GREEN);
+  if (msg) text(fit(msg, W - 10).c_str(), W / 2, 130, BUDDY_WHITE, top_center);
+  text("请勿断电或重启", W / 2, 152, BUDDY_DIM, top_center);
+  draw_bottom();
+  C.pushSprite(0, 0);
 }
 
 void wake() {

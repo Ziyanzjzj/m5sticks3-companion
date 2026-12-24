@@ -137,20 +137,22 @@ int VoiceAssembler::ready(uint32_t now, uint32_t timeout_ms) const {
 // ---------- events ----------
 static const char* const EV_NAMES[EV_COUNT] = {
   "boot", "pat", "feed", "play", "poke", "dizzy", "miss_you",
-  "read", "played", "voice_sent", "reply_sent", "sleep", "wake" };
+  "read", "played", "voice_sent", "reply_sent", "sleep", "wake",
+  "low_battery" };
 const char* ev_name(uint8_t t) { return t < EV_COUNT ? EV_NAMES[t] : "unknown"; }
 
 size_t event_json(const Event& e, char* out, size_t cap) {
   char data[96];
   switch (e.type) {
-    case EV_BOOT:       snprintf(data, sizeof data, "{\"fw\":\"%s\"}", e.s1); break;
+    case EV_BOOT:        snprintf(data, sizeof data, "{\"fw\":\"%s\"}", e.s1); break;
     case EV_FEED:
-    case EV_PLAY:       snprintf(data, sizeof data, "{\"item\":\"%s\"}", e.s1); break;
-    case EV_READ:       snprintf(data, sizeof data, "{\"id\":\"%s\"}", e.s1); break;
+    case EV_PLAY:        snprintf(data, sizeof data, "{\"item\":\"%s\"}", e.s1); break;
+    case EV_READ:        snprintf(data, sizeof data, "{\"id\":\"%s\"}", e.s1); break;
     case EV_PLAYED:
-    case EV_VOICE_SENT: snprintf(data, sizeof data, "{\"id\":\"%s\",\"dur_ms\":%u}", e.s1, (unsigned)e.num); break;
-    case EV_REPLY_SENT: snprintf(data, sizeof data, "{\"id\":\"%s\",\"text\":\"%s\"}", e.s1, e.s2); break;
-    default:            strcpy(data, "{}");
+    case EV_VOICE_SENT:  snprintf(data, sizeof data, "{\"id\":\"%s\",\"dur_ms\":%u}", e.s1, (unsigned)e.num); break;
+    case EV_REPLY_SENT:  snprintf(data, sizeof data, "{\"id\":\"%s\",\"text\":\"%s\"}", e.s1, e.s2); break;
+    case EV_LOW_BATTERY: snprintf(data, sizeof data, "{\"battery\":%u}", (unsigned)e.num); break;
+    default:             strcpy(data, "{}");
   }
   int n = snprintf(out, cap, "{\"seq\":%u,\"ts\":%u,\"type\":\"%s\",\"data\":%s}",
                    (unsigned)e.seq, (unsigned)e.ts, ev_name(e.type), data);
@@ -310,6 +312,75 @@ MotionEv MotionFsm::update(uint32_t now, float g) {
     }
   }
   return M_NONE;
+}
+
+// ---------- low battery ----------
+LowBattEv LowBattFsm::update(uint32_t now, int pct, bool charging) {
+  if (charging || pct < 0 || pct >= clear_pct) {
+    streak = 0;
+    active = false;
+    return LB_NONE;
+  }
+  if (!active) {
+    if (pct <= low_pct) {
+      if (++streak >= 2) {
+        active = true;
+        next_remind = now + remind_ms;
+        return LB_ENTER;
+      }
+    } else {
+      streak = 0;
+    }
+    return LB_NONE;
+  }
+  if ((int32_t)(now - next_remind) >= 0) {
+    next_remind = now + remind_ms;
+    return LB_REMIND;
+  }
+  return LB_NONE;
+}
+
+// ---------- portal / OTA validation ----------
+bool is_placeholder_cred(const char* s) {
+  if (!s || !*s) return true;
+  static const char* const PH[] = {
+    "your-ssid", "your-password", "your-mqtt-user", "your-mqtt-pass",
+    "xxxxxxxx.s1.eu.hivemq.cloud"
+  };
+  for (const char* p : PH) if (!strcmp(s, p)) return true;
+  return false;
+}
+
+bool valid_ota_url(const char* url) {
+  if (!url) return false;
+  size_t off = 0;
+  if (!strncmp(url, "https://", 8)) off = 8;
+  else if (!strncmp(url, "http://", 7)) off = 7;
+  else return false;
+  size_t len = strlen(url);
+  if (len <= off || len > 255) return false;
+  if (url[off] == '/' || url[off] == '?' || url[off] == '#') return false;
+  for (size_t i = 0; i < len; i++) {
+    uint8_t c = (uint8_t)url[i];
+    if (c <= 0x20 || c >= 0x7F) return false;
+  }
+  return true;
+}
+
+std::string html_escape(const char* s) {
+  std::string out;
+  if (!s) return out;
+  for (; *s; ++s) {
+    switch (*s) {
+      case '&':  out += "&amp;";  break;
+      case '<':  out += "&lt;";   break;
+      case '>':  out += "&gt;";   break;
+      case '"':  out += "&quot;"; break;
+      case '\'': out += "&#39;";  break;
+      default:   out += *s;       break;
+    }
+  }
+  return out;
 }
 
 }  // namespace core

@@ -108,8 +108,10 @@ namespace ui {
 void begin();
 void tick();
 void notify_new();                        // §8.2
+void notify_low_battery(int pct);
 void wake();                              // restore brightness
 void toast(const char* text, uint32_t ms);
+void draw_ota(int pct, const char* msg);
 const char* page_name();
 bool dimmed();
 #ifdef NET_SERIAL_BRIDGE
@@ -118,3 +120,11 @@ void screenshot();                              // publishes RGB565 canvas on "_
 #endif
 
 }  // namespace ui
+
+namespace ota {
+
+void request(const char* url);
+void tick();
+bool active();
+
+}  // namespace ota

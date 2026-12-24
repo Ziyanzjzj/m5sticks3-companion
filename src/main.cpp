@@ -31,10 +31,14 @@ void setup() {
 void loop() {
   M5.update();
   net::tick();
+  ota::tick();
   audio::tick();
   pet::tick();
   inbox::tick();
   ui::tick();
   // idle & dimmed: nap longer (MQTT keepalive/audio unaffected; audio has its own task)
-  delay(ui::dimmed() && !audio::is_playing() && !inbox::recording() && !inbox::sending() ? 20 : 2);
+  delay(ui::dimmed() && !audio::is_playing() && !inbox::recording() && !inbox::sending() &&
+                !net::portal_active()
+            ? 20
+            : 2);
 }

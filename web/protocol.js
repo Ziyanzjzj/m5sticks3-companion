@@ -116,8 +116,9 @@ export const EVENT_INFO = {
   reply_sent: { emoji: '💬', name: '回复',   text: (w, d) => `${w}回复了「${d.text || '…'}」` },
   sleep:      { emoji: '😴', name: '哄睡',   text: (w) => `${w}把你扣下睡觉了` },
   wake:       { emoji: '🌤', name: '叫醒',   text: (w) => `${w}把你叫醒了` },
-  boot:       { emoji: '🔌', name: '开机',   text: () => '设备开机了' },
-  unknown:    { emoji: '•',  name: '其他',   text: () => '一次未知的互动' },
+  boot:        { emoji: '🔌', name: '开机',   text: () => '设备开机了' },
+  low_battery: { emoji: '🪫', name: '低电量', text: (_w, d) => `设备电量偏低（${d.battery ?? '?'}%）` },
+  unknown:     { emoji: '•',  name: '其他',   text: () => '一次未知的互动' },
 };
 export const eventInfo = (t) => EVENT_INFO[t] || { emoji: '•', name: String(t), text: () => String(t) };
 
@@ -155,7 +156,7 @@ export function weekly(events, now = new Date()) {
   const byType = {};
   const hours = new Array(24).fill(0);
   for (const e of events) {
-    if (e.type === 'boot') continue;
+    if (e.type === 'boot' || e.type === 'low_battery') continue;
     const t = new Date(e.ts * 1000);
     const idx = Math.round((new Date(t).setHours(0, 0, 0, 0) - start) / 86400000); // round: DST days are 23/25 h
     if (idx < 0 || idx > 6) continue;
@@ -208,4 +209,43 @@ export function fmtRemain(untilSec, now = Date.now() / 1000) {
   if (s < 60) return '不到 1 分钟';
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
   return h ? `${h} 小时 ${m} 分` : `${m} 分钟`;
+}
+
+// One-tap config share via URL #cfg=<base64url> (hash never hits HTTP server logs).
+export function encodeCfgHash(cfg) {
+  const obj = {
+    b: String(cfg?.broker || '').trim(),
+    u: String(cfg?.username || ''),
+    p: String(cfg?.password || ''),
+    i: String(cfg?.petId || 'puppy01').trim() || 'puppy01',
+    w: ['她', '他', 'TA'].includes(cfg?.who) ? cfg.who : '她',
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export function decodeCfgHash(hash) {
+  const raw = String(hash || '').replace(/^#/, '');
+  const m = raw.match(/(?:^|&)cfg=([A-Za-z0-9_-]+)/);
+  const tok = m ? m[1] : (/^[A-Za-z0-9_-]+$/.test(raw) ? raw : '');
+  if (!tok) return null;
+  try {
+    const pad = tok.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (tok.length % 4)) % 4);
+    const bin = atob(pad);
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    const o = JSON.parse(new TextDecoder().decode(bytes));
+    const broker = String(o?.b || '').trim();
+    if (!/^wss?:\/\//.test(broker)) return null;
+    return {
+      broker,
+      username: String(o?.u || ''),
+      password: String(o?.p || ''),
+      petId: String(o?.i || 'puppy01').trim() || 'puppy01',
+      who: ['她', '他', 'TA'].includes(o?.w) ? o.w : '她',
+    };
+  } catch {
+    return null;
+  }
 }

@@ -6,6 +6,7 @@ import {
   ACTS, actInfo, presenceFor, makeId, nowSec, chunkVoice, decodeWuf2, assembleVoice,
   VOICE_SR_OUT, VOICE_MAX_MS, ASSEMBLY_TIMEOUT_MS,
   eventInfo, groupEvents, weekly, weeklySummary, fmtSchedule, fmtHM, fmtAgo, fmtRemain, pad2,
+  encodeCfgHash, decodeCfgHash,
 } from './protocol.js';
 
 const CFG_KEY = 'companion.config.v2';
@@ -54,6 +55,21 @@ $('config-form').addEventListener('submit', (e) => {
 });
 $('cfg-cancel').addEventListener('click', () => $('config').close());
 $('btn-settings').addEventListener('click', () => openConfig());
+$('btn-copy-cfg').addEventListener('click', async () => {
+  const broker = $('cfg-broker').value.trim();
+  if (!/^wss?:\/\//.test(broker)) { toast('先填有效的 Broker 地址'); return; }
+  const cfg = {
+    broker, username: $('cfg-user').value, password: $('cfg-pass').value,
+    petId: $('cfg-pet').value.trim() || 'puppy01', who: $('cfg-who').value,
+  };
+  const url = `${location.origin}${location.pathname}#cfg=${encodeCfgHash(cfg)}`;
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('已复制配置链接（含密码，注意保管）');
+  } catch {
+    prompt('复制下面的配置链接：', url);
+  }
+});
 
 // ================= tabs =================
 function showTab(tab) {
@@ -531,6 +547,7 @@ function renderDevice() {
   setAv($('dev-av'), ANIM_CN[anim] ? anim : 'idle');
   $('dev-anim').textContent = `正在${ANIM_CN[anim] || anim}` + (d.asleep ? ' · 屏幕已休眠' : '');
   $('dev-batt').textContent = d.battery != null ? `${d.charging ? '⚡' : ''}${d.battery}%` : '--';
+  $('dev-batt').closest('.tile')?.classList.toggle('tile-warn', d.battery != null && d.battery <= 15 && !d.charging);
   $('dev-rssi').textContent = d.rssi != null ? `${d.rssi > -60 ? '强' : d.rssi > -75 ? '中' : '弱'} ${d.rssi}` : '--';
   $('dev-unread').textContent = d.unread ?? '--';
   const st = d.stats || {};
@@ -566,6 +583,12 @@ document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click
   sendCmd({ cmd: b.dataset.cmd }, msg);
 }));
 $('dev-vol').addEventListener('change', (e) => sendCmd({ cmd: 'volume', value: +e.target.value }, `音量 ${e.target.value}`));
+$('btn-ota').addEventListener('click', () => {
+  const url = $('ota-url').value.trim();
+  if (!/^https?:\/\/\S+/.test(url)) { toast('请输入 http:// 或 https:// 固件地址'); return; }
+  if (!confirm('确认推送固件升级？设备电量需 ≥ 30% 且升级期间请勿断电。')) return;
+  sendCmd({ cmd: 'ota', url }, '已发送升级指令，请查看设备屏幕');
+});
 
 // ================= events / log =================
 let logStall = 0;
@@ -750,12 +773,22 @@ $('quick').addEventListener('click', () => { $('quick').hidden = true; });
 // ================= boot =================
 async function boot() {
   renderActs();
+  let imported = false;
+  if (location.hash.includes('cfg=')) {
+    const parsed = decodeCfgHash(location.hash);
+    history.replaceState(null, '', location.pathname + location.search);
+    if (parsed) {
+      localStorage.setItem(CFG_KEY, JSON.stringify(parsed));
+      imported = true;
+    }
+  }
   S.cfg = loadCfg();
   const params = new URLSearchParams(location.search);
   if (!S.cfg || !S.cfg.broker) {
     openConfig(params.get('act') ? '先填好连接信息，保存后会自动同步状态。' : '第一次使用，先连上 broker 吧。');
     return;
   }
+  if (imported) toast('已导入连接配置 ✓');
   S.who = S.cfg.who || '她';
   $('chat-input').placeholder = `想对${S.who}说的话…`;
   await db.openDb(S.cfg.petId);

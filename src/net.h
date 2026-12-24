@@ -32,4 +32,30 @@ void on(const char* topic_suffix, Handler h);
 void status_builder(std::function<std::string()> fn);
 void status_now();
 
+// ---------- Runtime config (NVS + secrets.h fallback) & SoftAP portal ----------
+struct WifiCred { std::string ssid, pass; };
+struct NetCfg {
+  static constexpr size_t MAX_WIFI = 3;
+  WifiCred wifi[MAX_WIFI];
+  size_t n_wifi = 0;
+  std::string mqtt_host, mqtt_user, mqtt_pass, pet_id;
+  uint16_t mqtt_port = 8883;
+};
+
+const NetCfg& cfg();
+bool wifi_configured();
+bool mqtt_configured();
+const char* active_ssid();
+const char* active_pet_id();
+void save_wifi(const char* ssid, const char* pass);
+void remove_wifi(size_t idx);
+void save_mqtt(const char* host, uint16_t port, const char* user, const char* pass, const char* pet_id);
+
+bool portal_active();
+void portal_start();
+void portal_stop();
+const char* portal_ssid();
+const char* portal_ip();
+int  portal_clients();
+
 }  // namespace net

@@ -231,6 +231,11 @@ main { flex: 1; min-height: 0; position: relative; }
 .dev-hero-info b { font-size: 18px; }
 .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
 .tile { background: var(--card); border: 2px solid var(--line); border-radius: 12px; padding: 8px 6px; text-align: center; min-width: 0; }
+.tile-warn { border-color: var(--brand); background: var(--mine); }
+.tile-warn b { color: var(--brand); }
+.ota-card summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted); }
+.ota-body { display: flex; gap: 8px; margin-top: 10px; }
+.ota-body input { flex: 1; min-width: 0; height: 36px; border-radius: 10px; border: 2px solid var(--line); background: var(--bg); padding: 0 10px; color: var(--ink); font-size: 13px; }
 .tile small { display: block; color: var(--muted); font-size: 11px; }
 .tile b { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
 .bars { display: flex; flex-direction: column; gap: 8px; }

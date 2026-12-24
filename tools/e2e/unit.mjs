@@ -45,5 +45,15 @@ const ev = (seq, ts, type, data = {}) => ({ seq, ts, type, data });
 const g = P.groupEvents([ev(1, 100, 'pat'), ev(2, 160, 'pat'), ev(3, 200, 'pat'), ev(4, 300, 'poke'), ev(5, 9000, 'poke')]);
 assert.deepEqual(g.map((x) => [x.last.type, x.count]), [['poke', 1], ['poke', 1], ['pat', 3]]);
 assert.equal(P.eventInfo('pat').text('她'), '她摸了摸你的头');
+assert.equal(P.eventInfo('low_battery').text('她', { battery: 12 }), '设备电量偏低（12%）');
+assert.equal(P.weekly([ev(1, Math.floor(now / 1000), 'low_battery', { battery: 12 }), ev(2, Math.floor(now / 1000), 'pat')], now).total, 1);
+
+// config share hash round-trip
+const cfgIn = { broker: 'wss://abc.s1.eu.hivemq.cloud:8884/mqtt', username: 'u1', password: 'p@ss!中文', petId: 'puppy01', who: '她' };
+const tok = P.encodeCfgHash(cfgIn);
+assert.deepEqual(P.decodeCfgHash('#cfg=' + tok), cfgIn);
+assert.deepEqual(P.decodeCfgHash(tok), cfgIn);
+assert.equal(P.decodeCfgHash('#cfg=bad!!!'), null);
+assert.equal(P.decodeCfgHash('#cfg=' + P.encodeCfgHash({ broker: 'http://bad' })), null);
 
 console.log('unit: protocol.js OK');

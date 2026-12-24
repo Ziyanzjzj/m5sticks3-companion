@@ -30,6 +30,7 @@ bool g_log_pending = false;
 uint32_t g_log_since = 0;
 
 core::MotionFsm g_motion(MOTION_POKE_G, MOTION_DIZZY_G, MOTION_DIZZY_MS, MOTION_POKE_COOLDOWN);
+core::LowBattFsm g_lowbatt(LOW_BATT_PCT, LOW_BATT_CLEAR_PCT, LOW_BATT_REMIND_MS);
 uint32_t g_face_since = 0, g_last_dizzy = 0;
 bool g_asleep = false;
 
@@ -94,6 +95,11 @@ void on_cmd(const uint8_t* p, size_t n) {
     store::volume_save((uint8_t)v);
     ui::wake();
     net::status_now();
+    return;
+  }
+  if (!strcmp(c, "ota")) {
+    ota::request(d["url"] | "");
+    ui::wake();
     return;
   }
   if (!strcmp(c, "heart")) {
@@ -353,6 +359,19 @@ void tick() {
     last_1s = now;
     tick_stats(now);
     tick_life(now);
+    if (now >= 10000) {
+      int pct = M5.Power.getBatteryLevel();
+      bool chg = M5.Power.isCharging() == m5::Power_Class::is_charging;
+      core::LowBattEv lb = g_lowbatt.update(now, pct, chg);
+      if (lb == core::LB_ENTER) {
+        event(core::EV_LOW_BATTERY, "", "", (uint32_t)pct);
+        ui::notify_low_battery(pct);
+        if (!g_pres.sync && !g_asleep) buddy::play(core::A_SAD, 3000);
+        net::status_now();
+      } else if (lb == core::LB_REMIND) {
+        ui::notify_low_battery(pct);
+      }
+    }
   }
   tick_log();
 }

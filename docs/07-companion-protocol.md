@@ -153,6 +153,7 @@ PWA：retained 的旧 `status` 也会立即收到，用 `ts` 与 `online` 判断
 | `voice_sent` | 设备发出语音 | `{ "id": "...", "dur_ms": 5100 }` |
 | `reply_sent` | 设备发出快捷回复 | `{ "id": "...", "text": "收到啦" }` |
 | `sleep` / `wake` | 倒扣睡觉 / 唤醒 | `{}` |
+| `low_battery` | 电量 ≤15% 且未充电（连续 2 次采样） | `{ "battery": 12 }` |
 
 补拉：手机发 `log/req`：`{ "since_seq": 1200 }` → 设备从 `since_seq+1` 起按 seq 升序，
 每批 ≤ 20 条发到 `log`：`{ "events": [ ... ], "upto": 1220, "more": true }`；`more:false` 为最后一批。
@@ -168,6 +169,7 @@ PWA：retained 的旧 `status` 也会立即收到，用 `ts` 与 `online` 判断
 { "cmd": "poke" }                                   // 手机拍一拍设备：WAG + 「他拍了拍你」
 { "cmd": "celebrate" }                              // HAPPY 5 s
 { "cmd": "volume", "value": 0..255 }
+{ "cmd": "ota", "url": "https://.../firmware.bin" } // HTTP(S) 远程固件升级（需电量 ≥30% 或充电中）
 ```
 
 动作类 cmd 可带 `ttl`（秒），结束后回到 presence 指定的动画。设备收到 cmd 会亮屏，但**不**响提示音（`poke` 和 `miss_back` 除外，各响一声短音）。
@@ -183,7 +185,7 @@ PWA：retained 的旧 `status` 也会立即收到，用 `ts` 与 `online` 判断
 | PET 页 | 有未读 → 打开最早一条未读；否则摸头（`pat`，WAG 动画 + 小爱心） | 录语音，松手发送（≤20 s，<1 s 取消） | 下一页 | 想你（`miss_you`，PET 动画 + 「已告诉他」） | 互动菜单 |
 | 消息详情 | 文字：关闭并打开下一条未读（无则回列表）；语音：播放/停止 | 录语音回复 | 下一条（更旧） | 回 PET 页 | 快捷回复菜单 |
 | INBOX 列表 | 打开选中项 | 录语音 | 光标下移（到底则下一页） | 回 PET 页 | — |
-| STATUS 页 | — | 录语音 | 下一页（回 PET） | 回 PET 页 | — |
+| STATUS 页 | — | 录语音 | 下一页（回 PET） | 回 PET 页 | 系统菜单（WiFi 配网 / 重启） |
 | 菜单 | 确认 | — | 光标下移 | 关闭 | — |
 
 - 屏幕暗着时，第一次按键只负责**亮屏**，不触发动作。
@@ -241,14 +243,22 @@ PWA：retained 的旧 `status` 也会立即收到，用 `ts` 与 `online` 判断
   另有「拍一拍」按钮（发 `poke` cmd）。
 - **URL 快捷同步**：`index.html?act=eat`、`?act=work&dur=0`、`?act=free` → 打开即连接并发布 presence，
   显示「已同步」。供 iOS 快捷指令 / 安卓 Tasker 自动化调用（README 写配置步骤）。
+- **一键配置链接**：设置弹窗支持「复制配置链接」（`index.html#cfg=<base64url>`，走 `#hash` 不发往服务器），用于快速同步配置到 iOS Safari 与主屏 PWA。
+- **远程 OTA**：设备页折叠面板支持推送固件 URL（`cmd: "ota"`）。
 - 离线时消息进入本地待发队列，连上后自动发出。
 
 ## 10. 固件实现说明
 
-模块：`src/core.{h,cpp}`（纯逻辑：WUF2 解析/组装、事件环、属性衰减、presence、按键/体感状态机，主机可测）、
+模块：`src/core.{h,cpp}`（纯逻辑：WUF2 解析/组装、事件环、属性衰减、presence、按键/体感/低电状态机，主机可测）、
 `store.cpp`（LittleFS：`/inbox.bin` 消息、`/v/<id>` 语音 ≤900 KB 超出淘汰最旧、`/ev.bin` 512 条事件环、`/stats.bin`）、
-`inbox.cpp`（收发消息/语音/回执、定时、播放、录音）、`pet.cpp`（presence、自由模式、属性、事件与补拉、cmd、体感、status）、
-`ui.cpp`（页面/按键/菜单/提醒/调暗）、`net.cpp`（WiFi+MQTT TLS+NTP；`-DNET_SERIAL_BRIDGE` 时走 USB 串口桥）。
+`inbox.cpp`（收发消息/语音/回执、定时、播放、录音）、`pet.cpp`（presence、自由模式、属性、低电提醒、事件与补拉、cmd、体感、status）、
+`ui.cpp`（页面/按键/菜单/提醒/调暗/配网与升级界面）、`net.cpp`（NVS 多 WiFi + MQTT TLS + NTP；`-DNET_SERIAL_BRIDGE` 时走 USB 串口桥）、
+`portal.cpp`（SoftAP 热点 `Buddy-XXXX` + Captive Portal 网页配网，最多保存 3 个 WiFi，并支持高级配置 MQTT/PET_ID）、
+`ota.cpp`（HTTP(S) OTA 远程升级，带电量保护与屏幕进度条）。
+
+### WiFi 配网
+- 未配置有效 WiFi（NVS 为空且 `secrets.h` 仍为模板）时，开机自动启动热点 `Buddy-XXXX`（无密码），手机连上自动弹出配网页（或访问 `192.168.4.1`）。
+- 任何时候在设备 **STATUS 页长按 B** → 选「WiFi 配网」也可随时进入热点增删 WiFi（最多保存 3 个，支持多地点自动切换）；按 B 退出。
 
 按键速查：
 
@@ -257,7 +267,7 @@ PWA：retained 的旧 `status` 也会立即收到，用 `ts` 与 `online` 判断
 | 宠物页 | 看未读 / 摸头 | 录音，松手发 | 消息列表 | 想你 | 互动菜单 |
 | 消息详情 | 文字:下一条未读 / 语音:播放停止 | 录音回复 | 更早一条 | 回宠物页 | 快捷回复 |
 | 消息列表 | 打开 | 录音 | 光标下移(到底→状态页) | 回宠物页 | — |
-| 状态页 | — | 录音 | 回宠物页 | 回宠物页 | — |
+| 状态页 | — | 录音 | 回宠物页 | 回宠物页 | 系统菜单(配网/重启) |
 | 菜单 | 确认 | — | 下移 | 关闭 | — |
 
 屏幕变暗时第一次按键只亮屏。PWR 键只亮屏。

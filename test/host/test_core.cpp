@@ -258,7 +258,11 @@ static bool test_event_json() {
   e.type = EV_FEED; strcpy(e.s1, "rice");
   event_json(e, buf, sizeof buf);
   CHECK(strstr(buf, "\"feed\",\"data\":{\"item\":\"rice\"}"));
-  CHECK(!strcmp(ev_name(EV_MISS_YOU), "miss_you") && !strcmp(ev_name(EV_WAKE), "wake"));
+  e.type = EV_LOW_BATTERY; e.num = 12;
+  event_json(e, buf, sizeof buf);
+  CHECK(strstr(buf, "\"type\":\"low_battery\",\"data\":{\"battery\":12}"));
+  CHECK(!strcmp(ev_name(EV_MISS_YOU), "miss_you") && !strcmp(ev_name(EV_WAKE), "wake") &&
+        !strcmp(ev_name(EV_LOW_BATTERY), "low_battery"));
   CHECK(event_json(e, buf, 10) == 0);   // too small
   return true;
 }
@@ -382,6 +386,53 @@ static bool test_motion() {
   return true;
 }
 
+static bool test_low_batt() {
+  LowBattFsm lb(15, 20, 900000);
+  // normal / charging / single glitch -> none
+  CHECK(lb.update(1000, 50, false) == LB_NONE);
+  CHECK(lb.update(2000, 14, true) == LB_NONE);
+  CHECK(lb.update(3000, 14, false) == LB_NONE);   // 1st low sample
+  CHECK(lb.update(4000, 18, false) == LB_NONE);   // recovered before 2nd sample
+  CHECK(lb.update(5000, 14, false) == LB_NONE);   // 1st low sample again
+  CHECK(lb.update(6000, 13, false) == LB_ENTER);  // 2nd consecutive -> enter
+  // no immediate repeat; reminds after 15 min
+  CHECK(lb.update(100000, 12, false) == LB_NONE);
+  CHECK(lb.update(905999, 12, false) == LB_NONE);
+  CHECK(lb.update(906000, 12, false) == LB_REMIND);
+  // hysteresis: 18% stays active, >= 20% or charging clears
+  CHECK(lb.update(910000, 18, false) == LB_NONE && lb.active);
+  CHECK(lb.update(920000, 20, false) == LB_NONE && !lb.active);
+  // re-entering works after clear, charging clears immediately
+  CHECK(lb.update(930000, 10, false) == LB_NONE);
+  CHECK(lb.update(931000, 10, false) == LB_ENTER);
+  CHECK(lb.update(932000, 10, true) == LB_NONE && !lb.active);
+  return true;
+}
+
+static bool test_portal_and_ota_helpers() {
+  CHECK(is_placeholder_cred(nullptr));
+  CHECK(is_placeholder_cred(""));
+  CHECK(is_placeholder_cred("your-ssid"));
+  CHECK(is_placeholder_cred("xxxxxxxx.s1.eu.hivemq.cloud"));
+  CHECK(!is_placeholder_cred("MyHomeWiFi"));
+  CHECK(!is_placeholder_cred("abc123.s1.eu.hivemq.cloud"));
+
+  CHECK(valid_ota_url("https://example.com/fw.bin"));
+  CHECK(valid_ota_url("http://192.168.1.5:8080/firmware.bin"));
+  CHECK(!valid_ota_url(nullptr));
+  CHECK(!valid_ota_url("ftp://example.com/fw.bin"));
+  CHECK(!valid_ota_url("https://"));
+  CHECK(!valid_ota_url("https:///fw.bin"));
+  CHECK(!valid_ota_url("https://example.com/fw bin"));
+  std::string too_long = "https://example.com/" + std::string(260, 'a');
+  CHECK(!valid_ota_url(too_long.c_str()));
+
+  CHECK(html_escape("<script>\"a\"&'b'</script>") ==
+        "&lt;script&gt;&quot;a&quot;&amp;&#39;b&#39;&lt;/script&gt;");
+  CHECK(html_escape("normal-WiFi_5G") == "normal-WiFi_5G");
+  return true;
+}
+
 int main() {
   int fails = 0;
   RUN(test_msg_id);
@@ -398,6 +449,8 @@ int main() {
   RUN(test_presence);
   RUN(test_buttons);
   RUN(test_motion);
+  RUN(test_low_batt);
+  RUN(test_portal_and_ota_helpers);
   printf("\n%d passed, %d failed\n", g_pass, fails);
   return fails ? 1 : 0;
 }

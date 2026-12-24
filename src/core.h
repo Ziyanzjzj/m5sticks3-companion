@@ -82,7 +82,7 @@ struct VoiceAssembler {
 // ---------- events (§6) ----------
 enum EvType : uint8_t { EV_BOOT, EV_PAT, EV_FEED, EV_PLAY, EV_POKE, EV_DIZZY, EV_MISS_YOU,
                         EV_READ, EV_PLAYED, EV_VOICE_SENT, EV_REPLY_SENT, EV_SLEEP, EV_WAKE,
-                        EV_COUNT };
+                        EV_LOW_BATTERY, EV_COUNT };
 const char* ev_name(uint8_t t);
 
 struct Event {          // 64 B, persisted verbatim
@@ -158,5 +158,23 @@ struct MotionFsm {
       : poke_g(p), dizzy_g(d), dizzy_ms(dm), cooldown_ms(cd) {}
   MotionEv update(uint32_t now, float mag_g);
 };
+
+// ---------- low-battery monitor ----------
+enum LowBattEv : uint8_t { LB_NONE, LB_ENTER, LB_REMIND };
+struct LowBattFsm {
+  uint8_t low_pct, clear_pct;
+  uint32_t remind_ms;
+  uint8_t streak = 0;
+  bool active = false;
+  uint32_t next_remind = 0;
+  LowBattFsm(uint8_t low = 15, uint8_t clr = 20, uint32_t rem = 900000)
+      : low_pct(low), clear_pct(clr), remind_ms(rem) {}
+  LowBattEv update(uint32_t now, int pct, bool charging);
+};
+
+// ---------- portal / OTA validation helpers ----------
+bool is_placeholder_cred(const char* s);
+bool valid_ota_url(const char* url);
+std::string html_escape(const char* s);
 
 }  // namespace core

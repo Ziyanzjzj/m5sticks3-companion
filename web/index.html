@@ -126,6 +126,14 @@
         </div>
         <label class="vol-row">🔈 <input type="range" id="dev-vol" min="0" max="255" step="5" value="160" /> 🔊</label>
       </div>
+      <details class="card ota-card">
+        <summary>固件远程升级 (OTA)</summary>
+        <div class="ota-body">
+          <input id="ota-url" type="url" placeholder="https://.../firmware.bin" autocomplete="off" />
+          <button type="button" id="btn-ota" class="btn btn-ghost btn-sm">推送升级</button>
+        </div>
+        <p class="hint">设备电量需 ≥ 30%（或充电中），升级期间请勿断电。</p>
+      </details>
       <p id="dev-meta" class="hint"></p>
     </section>
 
@@ -173,10 +181,11 @@
         <select id="cfg-who"><option>她</option><option>他</option><option>TA</option></select>
       </label>
       <div class="row">
+        <button type="button" id="btn-copy-cfg" class="btn btn-ghost btn-sm" style="margin-right:auto">复制配置链接</button>
         <button type="button" id="cfg-cancel" class="btn btn-ghost">取消</button>
         <button type="submit" class="btn btn-primary">保存并连接</button>
       </div>
-      <p class="hint">配置只保存在本机。录音需要 HTTPS 或 localhost。</p>
+      <p class="hint">配置只保存在本机。可用「复制配置链接」快速导入到 Safari / 主屏 PWA。录音需要 HTTPS 或 localhost。</p>
     </form>
   </dialog>
 
