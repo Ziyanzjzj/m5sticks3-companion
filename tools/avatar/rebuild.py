@@ -278,9 +278,9 @@ def main():
         for i, f in enumerate(frames):
             f.save(choices_dir / f"{name}_{i}.png", optimize=True)
             strip.paste(f, (i * W + (W - f.width) // 2, H - f.height))
-        strip.save(web_dir / f"{name}.png", optimize=True)
+        strip.save(web_dir / f"{name}.webp", "WEBP", quality=88, method=6)
         cw, ch, cn = css_meta[name]
-        css.append(f".av-{name}{{background-image:url({name}.png);--w:{cw};--h:{ch};--n:{cn}}}")
+        css.append(f".av-{name}{{background-image:url({name}.webp);--w:{cw};--h:{ch};--n:{cn}}}")
 
         if name == "idle":
             face = hd_anims["idle"][0]
