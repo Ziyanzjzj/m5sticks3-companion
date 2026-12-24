@@ -645,27 +645,56 @@ async function refreshWebPushUi() {
   }
 }
 
+function setWpLog(msg) {
+  const el = $('wp-log');
+  el.hidden = !msg;
+  el.textContent = msg || '';
+}
+
+function fetchTimeout(url, opts = {}, ms = 8000) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
+  return fetch(url, { ...opts, signal: ac.signal }).finally(() => clearTimeout(t));
+}
+
 $('btn-wp-enable').addEventListener('click', async () => {
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
-    toast('请先在 Safari 点分享 →「添加到主屏幕」，再从桌面小分身打开开启');
+    const m = '当前浏览器不支持推送：请先在 Safari 点底部分享 →「添加到主屏幕」，再从桌面小分身图标打开！';
+    setWpLog(m); toast(m);
     return;
   }
   const info = parseWorkerPushUrl($('wp-url').value.trim(), S.cfg?.petId || 'puppy01');
   if (!info) {
-    toast('请粘贴完整的 Worker 推送地址（含 /push/... 和 ?secret=...）');
+    const m = '地址格式不对：请粘贴完整链接（含 /push/puppy01?secret=...）';
+    setWpLog(m); toast(m);
     return;
   }
   const btn = $('btn-wp-enable');
   btn.disabled = true;
   try {
+    setWpLog('1/4 正在请求通知权限…');
     const perm = await Notification.requestPermission();
-    if (perm !== 'granted') { toast('未允许通知权限，请在系统设置开启'); return; }
-    const keyRes = await fetch(`${info.base}/vapid-public-key`);
-    if (!keyRes.ok) throw new Error('获取公钥失败');
+    if (perm !== 'granted') {
+      const m = '未允许通知权限（当前：' + perm + '），请在 iPhone 设置 → 小分身 里打开通知';
+      setWpLog(m); toast(m);
+      return;
+    }
+    setWpLog('2/4 正在连接 Worker 获取公钥…');
+    let keyRes;
+    try {
+      keyRes = await fetchTimeout(`${info.base}/vapid-public-key`, {}, 8000);
+    } catch {
+      throw new Error('连不上 Worker（国内直连 *.workers.dev 常被墙，请开代理或给 Worker 绑定自定义域名）');
+    }
+    if (!keyRes.ok) throw new Error('获取公钥失败 (HTTP ' + keyRes.status + ')');
     const { publicKey } = await keyRes.json();
     if (!publicKey) throw new Error('Worker 尚未配置 VAPID_PUBLIC_KEY');
 
-    const reg = await navigator.serviceWorker.ready;
+    setWpLog('3/4 正在向系统注册本机推送…');
+    const reg = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise((_, rej) => setTimeout(() => rej(new Error('Service Worker 未就绪，请完全关闭重开一次')), 8000)),
+    ]);
     let sub = await reg.pushManager.getSubscription();
     const appKey = b64uToUint8(publicKey);
     if (sub) {
@@ -675,23 +704,26 @@ $('btn-wp-enable').addEventListener('click', async () => {
     }
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey });
 
-    const subRes = await fetch(`${info.base}/subscribe?secret=${encodeURIComponent(info.secret)}`, {
+    setWpLog('4/4 正在保存订阅并通知设备发测试…');
+    const subRes = await fetchTimeout(`${info.base}/subscribe?secret=${encodeURIComponent(info.secret)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ petId: info.petId, subscription: sub.toJSON() }),
-    });
+    }, 8000);
     if (subRes.status === 403) throw new Error('secret 密钥不匹配');
-    if (!subRes.ok) throw new Error('订阅保存失败 (' + subRes.status + ')');
+    if (!subRes.ok) throw new Error('订阅保存失败 (HTTP ' + subRes.status + ')');
 
     localStorage.setItem(WP_URL_KEY, info.pushUrl);
     $('wp-url').value = info.pushUrl;
     await refreshWebPushUi();
-    await sendCmd(
+    const sent = await sendCmd(
       { cmd: 'push_cfg', token: info.pushUrl, url: `${location.origin}${location.pathname}`, test: true },
       '本机推送已开启，正在发测试通知…',
     );
+    setWpLog(sent ? '✅ 本机已订阅并同步给设备！正常 2 秒内会弹出测试通知。' : '⚠️ 本机已订阅，但设备当前离线，等连上后再点一次即可同步给设备。');
   } catch (err) {
-    toast('开启失败：' + (err.message || err));
+    const m = '开启失败：' + (err.message || err);
+    setWpLog(m); toast(m);
   } finally {
     btn.disabled = false;
   }
