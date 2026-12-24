@@ -310,9 +310,26 @@ void draw_envelope(int x, int y, uint16_t c) {
   C.drawLine(x + 12, y, x + 6, y + 5, c);
 }
 
+const uint16_t CREAM_BG = 0xF77C;      // #F6EEE6 warm cream (matches source.jpg & PWA)
+const uint16_t CREAM_BAR = 0xEF1B;     // #EFE5DA soft warm bottom bar
+const uint16_t CREAM_LINE = 0xDE57;    // #DCCBB8 divider
+const uint16_t CREAM_INK = 0x3165;     // #312C29 deep espresso text
+const uint16_t CREAM_MUTED = 0x734C;   // #756960 muted warm text
+const uint16_t CREAM_ACCENT = 0xAAEA;  // #AC5D52 terracotta label
+const uint16_t CREAM_GREEN = 0x3C49;   // #3D8A4E crisp green on cream
+const uint16_t CREAM_OFF = 0xCDD5;     // #C8B9A8 inactive signal bar
+const uint16_t NIGHT_BG = 0x10C4;      // #141A24 cozy dark navy when sleeping
+
+bool pet_light_theme() {
+  if (net::portal_active()) return false;
+  if (!(inbox::recording() || g_page == P_PET)) return false;
+  return !pet::asleep() && buddy::current() != core::A_SLEEP;
+}
+
 void draw_bottom() {
-  C.fillRect(0, BOT_Y, W, H - BOT_Y, BUDDY_BG);
-  C.drawFastHLine(0, BOT_Y, W, 0x2945);
+  bool lt = pet_light_theme();
+  C.fillRect(0, BOT_Y, W, H - BOT_Y, lt ? CREAM_BAR : BUDDY_BG);
+  C.drawFastHLine(0, BOT_Y, W, lt ? CREAM_LINE : 0x2945);
   int unread = inbox::unread();
   if (unread) {
     draw_envelope(3, BOT_Y + 3, BUDDY_HEART);
@@ -325,7 +342,7 @@ void draw_bottom() {
   int bars = !net::connected() ? 0 : rssi > -60 ? 3 : rssi > -72 ? 2 : 1;
   for (int i = 0; i < 3; i++) {
     int h = 3 + i * 3;
-    uint16_t c = i < bars ? BUDDY_GREEN : 0x4208;
+    uint16_t c = i < bars ? (lt ? CREAM_GREEN : BUDDY_GREEN) : (lt ? CREAM_OFF : 0x4208);
     C.fillRect(58 + i * 4, BOT_Y + 12 - h, 3, h, c);
   }
   if (!net::connected()) text("x", 71, BOT_Y + 1, BUDDY_RED);
@@ -334,22 +351,24 @@ void draw_bottom() {
   char b[8];
   snprintf(b, sizeof b, "%d%%", pct);
   bool chg = M5.Power.isCharging() == m5::Power_Class::is_charging;
-  text(b, W - 2, BOT_Y + 1, chg ? BUDDY_GREEN : pct > 20 ? BUDDY_DIM : BUDDY_RED, top_right);
+  uint16_t bc = chg ? (lt ? CREAM_GREEN : BUDDY_GREEN) : pct > 20 ? (lt ? CREAM_MUTED : BUDDY_DIM) : BUDDY_RED;
+  text(b, W - 2, BOT_Y + 1, bc, top_right);
 }
 
 void draw_top(const char* title) {
   uint32_t now = millis();
+  bool lt = pet_light_theme();
   if (inbox::recording()) {
     uint32_t s = inbox::rec_ms() / 1000;
     if ((now / 400) % 2) C.fillCircle(7, 8, 4, BUDDY_RED);
     char b[32];
     snprintf(b, sizeof b, "录音中 %us", (unsigned)s);
     text(b, 14, 2, BUDDY_RED);
-    text("松开发送", W - 2, 2, BUDDY_WHITE, top_right);
+    text("松开发送", W - 2, 2, lt ? CREAM_INK : BUDDY_WHITE, top_right);
     return;
   }
   if ((int32_t)(g_toast_until - now) > 0) {
-    text(fit(g_toast, W - 4).c_str(), W / 2, 2, BUDDY_YEL, top_center);
+    text(fit(g_toast, W - 4).c_str(), W / 2, 2, lt ? CREAM_ACCENT : BUDDY_YEL, top_center);
     return;
   }
   if (title) { text(fit(title, W - 4).c_str(), W / 2, 2, BUDDY_WHITE, top_center); return; }
@@ -357,14 +376,14 @@ void draw_top(const char* title) {
   char clk[8] = "";
   if (pet::time_synced()) {
     time_t t = time(nullptr);
-    struct tm lt;
-    localtime_r(&t, &lt);
-    strftime(clk, sizeof clk, "%H:%M", &lt);
+    struct tm lt_tm;
+    localtime_r(&t, &lt_tm);
+    strftime(clk, sizeof clk, "%H:%M", &lt_tm);
   }
   int cw = clk[0] ? C.textWidth(clk) + 4 : 0;
-  if (clk[0]) text(clk, W - 2, 2, BUDDY_DIM, top_right);
+  if (clk[0]) text(clk, W - 2, 2, lt ? CREAM_MUTED : BUDDY_DIM, top_right);
   const core::Presence& p = pet::presence();
-  if (p.sync) text(fit(p.label, W - 6 - cw).c_str(), 3, 2, BUDDY_YEL);
+  if (p.sync) text(fit(p.label, W - 6 - cw).c_str(), 3, 2, lt ? CREAM_ACCENT : BUDDY_YEL);
   if (inbox::sending()) text("发送中..", 3, 2, BUDDY_BLUE);
 }
 
@@ -374,13 +393,16 @@ void draw_bubble(int head_top, int unread, uint32_t now) {
   if (flash && (now / 250) % 2) return;
   int x = 92, y = head_top - 6, w = 36, h = 20;
   if (y < TOP_H + 2) y = TOP_H + 2;
+  bool lt = pet_light_theme();
   uint16_t bg = flash ? BUDDY_HEART : BUDDY_WHITE;
+  uint16_t fg = flash && lt ? BUDDY_WHITE : (lt ? CREAM_INK : BUDDY_BG);
   C.fillRoundRect(x, y, w, h, 6, bg);
+  if (lt && !flash) C.drawRoundRect(x, y, w, h, 6, CREAM_INK);
   C.fillTriangle(x + 6, y + h - 1, x + 14, y + h - 1, x + 2, y + h + 6, bg);
-  draw_envelope(x + 4, y + 6, BUDDY_BG);
+  draw_envelope(x + 4, y + 6, fg);
   char b[8];
   snprintf(b, sizeof b, "%d", unread);
-  text(b, x + w - 4, y + 4, BUDDY_BG, top_right);
+  text(b, x + w - 4, y + 4, fg, top_right);
 }
 
 void draw_pet(uint32_t now) {
@@ -562,7 +584,9 @@ void draw_menu() {
 }
 
 void render(uint32_t now) {
-  C.fillSprite(BUDDY_BG);
+  uint16_t bg = pet_light_theme() ? CREAM_BG
+                : ((inbox::recording() || g_page == P_PET) && !net::portal_active() ? NIGHT_BG : BUDDY_BG);
+  C.fillSprite(bg);
   if (net::portal_active()) {
     draw_portal();
   } else {

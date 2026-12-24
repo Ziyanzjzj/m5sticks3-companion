@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
-"""Rebuild crisp, intact avatar sprites from tools/avatar/source.jpg.
+"""Rebuild razor-sharp, zero-fringe avatar sprites from tools/avatar/source.jpg.
 
-Fixes all bugs from the old cut.py / fix2.py pipeline:
-  1. Blue label tags are masked ONLY by blue-pixel connected components inside each
-     panel's top-left corner — never touching the blue pillow/blanket in SLEEP or
-     clipping adjacent ears.
-  2. Clean exterior flood-fill removes the cream background without punching holes
-     into light skin, white ears, white dog, or tails.
-  3. Full native resolution + 255-color palette + 1:1 native TFT display size with
-     PackBits RLE keeps flash tiny while eliminating fractional-scale blur.
+Design:
+  - Masks ONLY the blue label badge in the top-left of each panel (preserves blue
+    pillows/blankets in SLEEP, tears in SAD, etc.).
+  - Exterior flood-fill removes the cream canvas without punching holes in white fur/skin.
+  - Aggressive fringe strip removes ALL low-saturation bright/grey JPEG anti-alias halo
+    pixels touching the exterior, leaving a crisp dark pixel-art outline (zero white fringe
+    on both dark and light backgrounds).
+  - NO Lanczos upscaling and NO UnsharpMask (those caused blur + white ringing halos).
+    Device frames store exact crisp 1:1 native pixels (255-color PackBits RLE) and
+    avatar.cpp renders them at exact integer scale (2x for standing frames, 1x for wide
+    scenes like sleep/coding/pet) for razor-sharp pixels on the 135x240 TFT.
 
 Run from repo root:
     python3 tools/avatar/rebuild.py
 """
 import pathlib
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image
 from scipy import ndimage as nd
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -51,11 +54,15 @@ def mask_panel_label(sub: np.ndarray) -> np.ndarray:
             continue
         r0, r1 = s[0].start, s[0].stop
         c0, c1 = s[1].start, s[1].stop
-        # Label badge ALWAYS starts near top-left (r0 < 12, c0 < 18) and is short & wide
         if r0 < 12 and c0 < 18 and (r1 - r0) < 26 and (c1 - c0) > 28:
-            # Fill exact bounding box of the badge (+3px right/bottom halo) so white text & border are removed
-            out[max(0, r0 - 1):min(sub.shape[0], r1 + 3),
-                max(0, c0 - 1):min(sub.shape[1], c1 + 4)] = True
+            out[max(0, r0 - 1):min(sub.shape[0], r1 + 2),
+                max(0, c0 - 1):min(sub.shape[1], c1 + 2)] = True
+            rx0, rx1 = min(sub.shape[1], c1 + 2), min(sub.shape[1], c1 + 4)
+            ry0, ry1 = max(0, r0 - 1), min(sub.shape[0], r1 + 2)
+            if rx0 < rx1:
+                patch = sub[ry0:ry1, rx0:rx1].astype(float)
+                plum = patch[..., 0] * 0.299 + patch[..., 1] * 0.587 + patch[..., 2] * 0.114
+                out[ry0:ry1, rx0:rx1] |= (plum > 130)
     return out
 
 
@@ -64,10 +71,9 @@ def extract_panel_frames(img_rgb: np.ndarray, name: str, x0: int, y0: int, x1: i
     h, w, _ = sub.shape
 
     # 1. Remove ONLY the top-left blue label badge
-    lmask = mask_panel_label(sub)
-    sub[lmask] = BG
+    sub[mask_panel_label(sub)] = BG
 
-    # 2. Pure exterior flood-fill of cream background (NEVER punches interior skin/white fur!)
+    # 2. Pure exterior flood-fill of cream background
     diff = np.abs(sub.astype(float) - BG)
     is_bg_cand = (diff.sum(axis=2) < 48) & (diff.max(axis=2) < 28)
     padded = np.pad(is_bg_cand, 1, mode="constant", constant_values=True)
@@ -75,7 +81,6 @@ def extract_panel_frames(img_rgb: np.ndarray, name: str, x0: int, y0: int, x1: i
     ext_bg = (lab == lab[0, 0])[1:-1, 1:-1]
 
     fg = ~ext_bg
-    # Clear 2px panel edge margin so thin grey divider lines never leak in
     fg[:2, :] = False
     fg[-2:, :] = False
     fg[:, :2] = False
@@ -91,7 +96,6 @@ def extract_panel_frames(img_rgb: np.ndarray, name: str, x0: int, y0: int, x1: i
     # 3. Split horizontally into individual frames
     col = fg.sum(axis=0) > 0
     if name == "pet":
-        # Two scenes side by side: find widest vertical gap near middle
         mid = w // 2
         best_x, best_gap = mid, -1
         for gx in range(mid - 35, mid + 35):
@@ -126,7 +130,8 @@ def extract_panel_frames(img_rgb: np.ndarray, name: str, x0: int, y0: int, x1: i
             j = min(range(len(big)), key=lambda k: min(abs(big[k][0] - s[1]), abs(s[0] - big[k][1])))
             big[j] = [min(big[j][0], s[0]), max(big[j][1], s[1])]
 
-    # 4. Crop each frame and trim 1px pale cream JPEG halo on the outer silhouette
+    # 4. Crop each frame and aggressively strip ALL cream/grey JPEG anti-alias halo pixels
+    #    on the outer boundary so the crisp dark outline forms the outer edge (zero white fringe!).
     frames_rgba = []
     for s0, s1 in big:
         sub_fg = fg[:, s0:s1]
@@ -137,12 +142,26 @@ def extract_panel_frames(img_rgb: np.ndarray, name: str, x0: int, y0: int, x1: i
         c_rgb = sub[r0:r1, s0:s1].copy()
         c_mask = sub_fg[r0:r1, :].copy()
 
-        # Trim outer-border-only pale cream halo (keeps dark outlines & colored effects 100% intact)
-        b_diff = np.abs(c_rgb.astype(float) - BG)
-        for th_sum, th_mean in [(95, 185), (70, 205)]:
+        rf = c_rgb.astype(float)
+        lum = rf[..., 0] * 0.299 + rf[..., 1] * 0.587 + rf[..., 2] * 0.114
+        sat = rf.max(axis=2) - rf.min(axis=2)
+
+        # Strip low-saturation light/grey AA fringe pixels touching exterior.
+        # Preserves dark outline (lum <= 115) AND colored effects (sat >= 34: yellow sparkles,
+        # red hearts, blue Zz/tears).
+        for _ in range(3):
             border = c_mask & nd.binary_dilation(~c_mask, iterations=1)
-            halo = border & (b_diff.sum(axis=2) < th_sum) & (c_rgb.mean(axis=2) > th_mean)
-            c_mask[halo] = False
+            fringe = border & (lum > 115) & (sat < 34)
+            if not fringe.any():
+                break
+            c_mask[fringe] = False
+
+        # Drop any tiny detached 1-3px specs left after fringe strip
+        fl2, fn2 = nd.label(c_mask)
+        for i in range(1, fn2 + 1):
+            comp = fl2 == i
+            if comp.sum() < 4:
+                c_mask[comp] = False
 
         ys, xs = np.where(c_mask)
         if not len(ys):
@@ -157,34 +176,6 @@ def extract_panel_frames(img_rgb: np.ndarray, name: str, x0: int, y0: int, x1: i
     return frames_rgba
 
 
-def scale_for_device(frames: list[Image.Image], max_w: int = 128, max_h: int = 144) -> list[Image.Image]:
-    """Scale all frames of an animation uniformly to exact 1:1 native display pixels."""
-    mw = max(f.width for f in frames)
-    mh = max(f.height for f in frames)
-    s = min(1.85, max_w / mw, max_h / mh)
-    out = []
-    for f in frames:
-        nw = max(1, round(f.width * s))
-        nh = max(1, round(f.height * s))
-        arr = np.array(f, dtype=np.float32)
-        a = arr[..., 3:4] / 255.0
-        pm = np.concatenate([arr[..., :3] * a, arr[..., 3:4]], axis=2)
-        im_pm = Image.fromarray(np.clip(pm, 0, 255).astype(np.uint8), "RGBA")
-        res = np.array(im_pm.resize((nw, nh), Image.LANCZOS), dtype=np.float32)
-        alpha = res[..., 3]
-        keep = alpha >= 128
-        rgb = np.zeros((nh, nw, 3), dtype=np.uint8)
-        aa = np.maximum(alpha[keep, None], 1.0) / 255.0
-        rgb[keep] = np.clip(res[keep, :3] / aa, 0, 255).astype(np.uint8)
-
-        im_rgb = Image.fromarray(rgb, "RGB").filter(ImageFilter.UnsharpMask(radius=0.8, percent=110, threshold=3))
-        rgba = np.zeros((nh, nw, 4), dtype=np.uint8)
-        rgba[..., :3] = np.array(im_rgb)
-        rgba[..., 3] = np.where(keep, 255, 0)
-        out.append(Image.fromarray(rgba, "RGBA"))
-    return out
-
-
 def packbits_encode(flat: np.ndarray) -> list[int]:
     """PackBits RLE:
        b < 128  -> (b + 1) literal bytes follow
@@ -194,7 +185,6 @@ def packbits_encode(flat: np.ndarray) -> list[int]:
     n = len(flat)
     i = 0
     while i < n:
-        # Check for run of >= 3 identical bytes (worth encoding as run)
         j = i + 1
         lim = min(n, i + 129)
         while j < lim and flat[j] == flat[i]:
@@ -205,7 +195,6 @@ def packbits_encode(flat: np.ndarray) -> list[int]:
             out.append(int(flat[i]))
             i = j
         else:
-            # Collect literal run up to 128 bytes until we hit a run of >= 3
             lit_start = i
             i += 1
             while i < n and (i - lit_start) < 128:
@@ -222,22 +211,22 @@ def main():
     im = Image.open(SRC).convert("RGB")
     img_rgb = np.array(im)
 
-    raw_anims = {}
-    dev_anims = {}
+    anims = {}
     for name, x0, y0, x1, y1 in PANELS:
         frames = extract_panel_frames(img_rgb, name, x0, y0, x1, y1)
-        raw_anims[name] = frames
-        dev_anims[name] = scale_for_device(frames)
-        print(f"{name:10s}: {len(frames)} frames | raw {[f.size for f in frames]} -> dev {[f.size for f in dev_anims[name]]}")
+        anims[name] = frames
+        mw = max(f.width for f in frames)
+        sc = 2 if mw <= 72 else 1
+        print(f"{name:10s}: {len(frames)} frames | native {[f.size for f in frames]} -> TFT {sc}x ({mw*sc}px wide)")
 
-    # ---- 1. Export full-RGBA sprites for PWA (web/avatar/) & avatar_choices/ ----
+    # ---- 1. Export crisp zero-fringe RGBA sprites for PWA (web/avatar/) & avatar_choices/ ----
     web_dir = ROOT / "web/avatar"
     web_dir.mkdir(exist_ok=True)
     choices_dir = ROOT / "avatar_choices/sprites"
     choices_dir.mkdir(parents=True, exist_ok=True)
 
     css = ["/* generated by tools/avatar/rebuild.py — do not edit */"]
-    for name, frames in raw_anims.items():
+    for name, frames in anims.items():
         W = max(f.width for f in frames)
         H = max(f.height for f in frames)
         strip = Image.new("RGBA", (W * len(frames), H), (0, 0, 0, 0))
@@ -245,24 +234,24 @@ def main():
             f.save(choices_dir / f"{name}_{i}.png", optimize=True)
             strip.paste(f, (i * W + (W - f.width) // 2, H - f.height))
         strip.save(web_dir / f"{name}.png", optimize=True)
-        css_w = round(W * 0.70)
-        css_h = round(H * 0.70)
+        css_w = round(W * 0.72)
+        css_h = round(H * 0.72)
         css.append(f".av-{name}{{background-image:url({name}.png);--w:{css_w};--h:{css_h};--n:{len(frames)}}}")
 
         if name == "idle":
             face = frames[0]
             for size in (192, 512):
                 icon = Image.new("RGBA", (size, size), (246, 238, 230, 255))
-                s = (size * 0.86) / max(face.width, face.height)
-                big = face.resize((round(face.width * s), round(face.height * s)), Image.LANCZOS)
+                k = max(1, int(size * 0.85) // max(face.width, face.height))
+                big = face.resize((face.width * k, face.height * k), Image.NEAREST)
                 icon.alpha_composite(big, ((size - big.width) // 2, (size - big.height) // 2))
                 icon.convert("RGB").save(ROOT / f"web/icons/icon-{size}.png", optimize=True)
 
     (web_dir / "avatar.css").write_text("\n".join(css) + "\n")
 
-    # ---- 2. Shared 255-color palette for M5StickS3 device frames ----
+    # ---- 2. Shared 255-color palette on exact 1:1 native pixels for M5StickS3 ----
     opaque_pixels = []
-    for frames in dev_anims.values():
+    for frames in anims.values():
         for f in frames:
             a = np.array(f)
             opaque_pixels.append(a[a[..., 3] > 0, :3])
@@ -288,15 +277,14 @@ def main():
         "",
     ]
 
-    total_rle_bytes = 0
-    total_raw_bytes = 0
-    preview_rows_dark = []
-    preview_rows_light = []
+    total_rle = 0
+    total_raw = 0
+    screen_tiles = []
 
-    for name, frames in dev_anims.items():
+    for name, frames in anims.items():
         frame_defs = []
-        row_imgs_d = []
-        row_imgs_l = []
+        mw = max(f.width for f in frames)
+        sc = 2 if mw <= 72 else 1
         for i, f in enumerate(frames):
             arr = np.array(f)
             h, w, _ = arr.shape
@@ -311,54 +299,47 @@ def main():
                 idx[mask] = out_i
 
             rle = packbits_encode(idx.ravel())
-            total_rle_bytes += len(rle)
-            total_raw_bytes += idx.size
+            total_rle += len(rle)
+            total_raw += idx.size
             lines.append(f"static const uint8_t AV_{name}_{i}[] = {{{','.join(map(str, rle))}}};")
             frame_defs.append(f"{{{w},{h},{len(rle)},AV_{name}_{i}}}")
 
-            rec = np.full((h, w, 3), [16, 20, 24], dtype=np.uint8)
-            rec_l = np.full((h, w, 3), [246, 238, 230], dtype=np.uint8)
-            for py in range(h):
-                for px in range(w):
-                    c = idx[py, px]
-                    if c != 255:
-                        v = rgb565[c]
-                        rgb = (((v >> 11) & 31) * 255 // 31, ((v >> 5) & 63) * 255 // 63, (v & 31) * 255 // 31)
-                        rec[py, px] = rgb
-                        rec_l[py, px] = rgb
-            row_imgs_d.append(rec)
-            row_imgs_l.append(rec_l)
+            # Simulate exact 135x240 M5StickS3 PET screen for frame 0 (and frame 1 of sleep/pet)
+            if i == 0 or (name in ("sleep", "pet") and i == 1):
+                bgc = (20, 26, 36) if name == "sleep" else (246, 238, 230)
+                scr = np.full((240, 135, 3), bgc, dtype=np.uint8)
+                x0 = 67 - (w * sc) // 2
+                y0 = 196 - h * sc
+                for py in range(h):
+                    for px in range(w):
+                        c = idx[py, px]
+                        if c != 255:
+                            v = rgb565[c]
+                            rgb = (((v >> 11) & 31) * 255 // 31, ((v >> 5) & 63) * 255 // 63, (v & 31) * 255 // 31)
+                            ya, yb = max(0, y0 + py * sc), min(240, y0 + (py + 1) * sc)
+                            xa, xb = max(0, x0 + px * sc), min(135, x0 + (px + 1) * sc)
+                            if xa < xb and ya < yb:
+                                scr[ya:yb, xa:xb] = rgb
+                screen_tiles.append(scr)
 
         lines.append(f"static const AvatarFrame AV_{name}_F[] = {{{','.join(frame_defs)}}};")
         lines.append(f"static const AvatarAnim AV_{name.upper()} = {{{len(frames)}, AV_{name}_F}};")
         lines.append("")
 
-        for target, imgs, bgc in [(preview_rows_dark, row_imgs_d, (16, 20, 24)), (preview_rows_light, row_imgs_l, (246, 238, 230))]:
-            rh = max(im.shape[0] for im in imgs) + 6
-            rw = sum(im.shape[1] + 6 for im in imgs) + 6
-            canvas = np.full((rh, rw, 3), bgc, dtype=np.uint8)
-            cx = 6
-            for im in imgs:
-                canvas[rh - 3 - im.shape[0]:rh - 3, cx:cx + im.shape[1]] = im
-                cx += im.shape[1] + 6
-            target.append(canvas)
-
     (ROOT / "src/buddies/avatar_frames.h").write_text("\n".join(lines) + "\n")
-    print(f"Device frames: raw={total_raw_bytes:,} B -> PackBits={total_rle_bytes:,} B ({100*total_rle_bytes/total_raw_bytes:.1f}%)")
+    print(f"Device frames: raw={total_raw:,} B -> PackBits={total_rle:,} B ({100*total_rle/total_raw:.1f}%)")
 
+    # Save 135x240 simulated screen grid (7 cols x 2 rows)
     scratch = pathlib.Path("/home/telephix/.gemini/antigravity/brain/cd1b80c7-7acd-4295-9943-c431196c90b1/scratch")
     scratch.mkdir(parents=True, exist_ok=True)
-    for fname, rows, bgc in [("preview_device_dark.png", preview_rows_dark, (16, 20, 24)),
-                             ("preview_device_light.png", preview_rows_light, (246, 238, 230))]:
-        W = max(r.shape[1] for r in rows)
-        H = sum(r.shape[0] + 4 for r in rows)
-        sh = np.full((H, W, 3), bgc, dtype=np.uint8)
-        y = 0
-        for r in rows:
-            sh[y:y + r.shape[0], :r.shape[1]] = r
-            y += r.shape[0] + 4
-        Image.fromarray(sh).save(scratch / fname)
-    print("Saved previews to", scratch)
+    cols = 7
+    rows = (len(screen_tiles) + cols - 1) // cols
+    grid = np.full((rows * 246 + 6, cols * 141 + 6, 3), 60, dtype=np.uint8)
+    for idx_t, tile in enumerate(screen_tiles):
+        r, c = divmod(idx_t, cols)
+        grid[r * 246 + 6:r * 246 + 246, c * 141 + 6:c * 141 + 141] = tile
+    Image.fromarray(grid).save(scratch / "preview_screen_grid.png")
+    print("Saved preview_screen_grid.png")
 
 
 if __name__ == "__main__":
