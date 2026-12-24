@@ -37,7 +37,7 @@ static const AnimDef DEFS[core::A_COUNT] = {
 static int scale_of(const AvatarAnim& a) {
   int w = 0;
   for (int i = 0; i < a.n; i++) if (a.f[i].w > w) w = a.f[i].w;
-  return w <= 72 ? 2 : 1;
+  return w <= 74 ? 2 : 1;
 }
 
 // Draws PackBits-RLE frame at exact integer scale S (1 or 2), bottom-centred on `baseline`.

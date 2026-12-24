@@ -25,20 +25,23 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 SRC = ROOT / "tools/avatar/source.jpg"
 BG = np.array([249.0, 242.0, 236.0])  # exact panel cream background
 
-# Tight panel boxes inside the thin grey divider lines (verified visually on source.jpg).
+# Exact panel interiors directly inside the grey divider lines of source.jpg:
+#   col1 y-dividers: 10, 105, 187, 273, 405
+#   col2 y-dividers: 10, 106, 187, 275, 405
+#   col3 y-dividers: 10, 110, 210, 292, 406
 PANELS = [
-    ("idle",      192,  16,  618, 100),
-    ("walk",      192, 110,  618, 184),
-    ("happy",     192, 192,  618, 270),
-    ("sad",       192, 278,  618, 358),
-    ("sleep",     634,  16,  902, 100),
-    ("angry",     634, 110,  902, 184),
-    ("eat",       634, 192,  902, 270),
-    ("wag",       634, 282,  902, 368),
-    ("sit",       916,  16, 1202, 102),
-    ("headphone", 916, 114, 1202, 205),
-    ("coding",    916, 214, 1202, 289),
-    ("pet",       916, 298, 1202, 402),
+    ("idle",      192,  12,  618, 103),
+    ("walk",      192, 107,  618, 185),
+    ("happy",     192, 189,  618, 271),
+    ("sad",       192, 275,  618, 366),
+    ("sleep",     634,  12,  902, 104),
+    ("angry",     634, 108,  902, 186),
+    ("eat",       634, 189,  902, 273),
+    ("wag",       634, 277,  902, 376),
+    ("sit",       916,  12, 1202, 108),
+    ("headphone", 916, 112, 1202, 208),
+    ("coding",    916, 212, 1202, 290),
+    ("pet",       916, 294, 1202, 404),
 ]
 
 
@@ -46,23 +49,28 @@ def mask_panel_label(sub: np.ndarray) -> np.ndarray:
     """Detect ONLY the blue rounded label badge in the top-left corner of a panel."""
     r = sub[..., 0].astype(int)
     b = sub[..., 2].astype(int)
-    blue = (b > r + 40) & (b > 110) & (r < 145)
-    lab, _ = nd.label(nd.binary_dilation(blue, iterations=2))
+    blue = (b > r + 30) & (b > 105) & (r < 150)
+    # Use 1px dilation only to bridge white letters inside the badge, then tighten back to actual blue bounds
+    lab, _ = nd.label(nd.binary_dilation(blue, iterations=1))
     out = np.zeros(sub.shape[:2], dtype=bool)
+    lum = sub[..., 0] * 0.299 + sub[..., 1] * 0.587 + sub[..., 2] * 0.114
     for s in nd.find_objects(lab):
         if s is None:
             continue
-        r0, r1 = s[0].start, s[0].stop
-        c0, c1 = s[1].start, s[1].stop
-        if r0 < 12 and c0 < 18 and (r1 - r0) < 26 and (c1 - c0) > 28:
-            out[max(0, r0 - 1):min(sub.shape[0], r1 + 2),
-                max(0, c0 - 1):min(sub.shape[1], c1 + 2)] = True
-            rx0, rx1 = min(sub.shape[1], c1 + 2), min(sub.shape[1], c1 + 4)
-            ry0, ry1 = max(0, r0 - 1), min(sub.shape[0], r1 + 2)
-            if rx0 < rx1:
-                patch = sub[ry0:ry1, rx0:rx1].astype(float)
-                plum = patch[..., 0] * 0.299 + patch[..., 1] * 0.587 + patch[..., 2] * 0.114
-                out[ry0:ry1, rx0:rx1] |= (plum > 130)
+        # Shrink back 1px to exact blue-pixel bounding box so adjacent ears (SAD/CRY) are NEVER touched
+        r0 = min(sub.shape[0] - 1, s[0].start + 1)
+        r1 = max(r0, s[0].stop - 1)
+        c0 = min(sub.shape[1] - 1, s[1].start + 1)
+        c1 = max(c0, s[1].stop - 1)
+        if r0 < 12 and c0 < 18 and (r1 - r0) < 24 and (c1 - c0) > 26:
+            # Exact interior of the blue badge (+1px bottom to catch bottom border of badge)
+            out[r0:min(sub.shape[0], r1 + 1), c0:c1] = True
+            # Only remove light/bluish JPEG halo in a 2px ring outside the badge, NEVER dark outline pixels
+            ring = np.zeros(sub.shape[:2], dtype=bool)
+            ring[max(0, r0 - 2):min(sub.shape[0], r1 + 3),
+                 max(0, c0 - 2):min(sub.shape[1], c1 + 2)] = True
+            ring &= ~out
+            out |= ring & (lum > 110)
     return out
 
 
@@ -81,10 +89,13 @@ def extract_panel_frames(img_rgb: np.ndarray, name: str, x0: int, y0: int, x1: i
     ext_bg = (lab == lab[0, 0])[1:-1, 1:-1]
 
     fg = ~ext_bg
-    fg[:2, :] = False
-    fg[-2:, :] = False
-    fg[:, :2] = False
-    fg[:, -2:] = False
+    # Only 1px edge guard; warn if any sprite still touches panel border!
+    fg[:1, :] = False
+    fg[-1:, :] = False
+    fg[:, :1] = False
+    fg[:, -1:] = False
+    if fg[1, :].any() or fg[-2, :].any() or fg[:, 1].any() or fg[:, -2].any():
+        print(f"  WARNING: {name} touches panel boundary!")
 
     # Remove tiny JPEG speck noise (< 5 pixels)
     flab, fn = nd.label(fg)
@@ -130,13 +141,14 @@ def extract_panel_frames(img_rgb: np.ndarray, name: str, x0: int, y0: int, x1: i
             j = min(range(len(big)), key=lambda k: min(abs(big[k][0] - s[1]), abs(s[0] - big[k][1])))
             big[j] = [min(big[j][0], s[0]), max(big[j][1], s[1])]
 
-    # 4. Crop each frame and aggressively strip ALL cream/grey JPEG anti-alias halo pixels
-    #    on the outer boundary so the crisp dark outline forms the outer edge (zero white fringe!).
+    # 4. Crop each frame: drop tiny non-character slivers (e.g. stray 1px badge lines),
+    #    strip ONLY pure cream JPEG bleed (lum > 195), and cleanly darken any remaining
+    #    grey anti-alias edge pixel touching a dark outline (ZERO broken ears + ZERO white fringe!).
     frames_rgba = []
     for s0, s1 in big:
         sub_fg = fg[:, s0:s1]
         rows = np.where(sub_fg.any(axis=1))[0]
-        if not len(rows):
+        if not len(rows) or (rows[-1] - rows[0] + 1) < 20:
             continue
         r0, r1 = int(rows[0]), int(rows[-1]) + 1
         c_rgb = sub[r0:r1, s0:s1].copy()
@@ -145,18 +157,24 @@ def extract_panel_frames(img_rgb: np.ndarray, name: str, x0: int, y0: int, x1: i
         rf = c_rgb.astype(float)
         lum = rf[..., 0] * 0.299 + rf[..., 1] * 0.587 + rf[..., 2] * 0.114
         sat = rf.max(axis=2) - rf.min(axis=2)
+        b_diff = np.abs(rf - BG).sum(axis=2)
 
-        # Strip low-saturation light/grey AA fringe pixels touching exterior.
-        # Preserves dark outline (lum <= 115) AND colored effects (sat >= 34: yellow sparkles,
-        # red hearts, blue Zz/tears).
-        for _ in range(3):
-            border = c_mask & nd.binary_dilation(~c_mask, iterations=1)
-            fringe = border & (lum > 115) & (sat < 34)
-            if not fringe.any():
-                break
-            c_mask[fringe] = False
+        # Pass 1: strip ONLY unmistakable pale cream bleed (very close to BG, lum > 190).
+        # Never eats thin dark/grey outlines or white inner ears (which are behind dark outlines).
+        border = c_mask & nd.binary_dilation(~c_mask, iterations=1)
+        pale_bleed = border & (b_diff < 75) & (lum > 190) & (sat < 30)
+        c_mask[pale_bleed] = False
 
-        # Drop any tiny detached 1-3px specs left after fringe strip
+        # Pass 2: any remaining 1px outer-border pixel that is grey/pale cream AA (lum > 115, low sat)
+        # sitting next to a dark outline pixel gets darkened to crisp dark outline instead of deleted!
+        # That keeps every ear outline 100% closed while guaranteeing ZERO white fringe on dark screens.
+        border2 = c_mask & nd.binary_dilation(~c_mask, iterations=1)
+        dark_px = c_mask & (lum < 95)
+        near_dark = nd.binary_dilation(dark_px, iterations=1)
+        aa_edge = border2 & (lum > 115) & (sat < 32) & near_dark
+        c_rgb[aa_edge] = [34, 28, 25]
+
+        # Drop any tiny detached 1-3px specs
         fl2, fn2 = nd.label(c_mask)
         for i in range(1, fn2 + 1):
             comp = fl2 == i
