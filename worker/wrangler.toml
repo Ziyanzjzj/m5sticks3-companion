@@ -1,0 +1,13 @@
+name = "companion-webpush"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+# Create the KV namespace once via:
+#   npx wrangler kv namespace create SUBS
+# Then paste the returned id below (or bind SUBS in Cloudflare Dashboard):
+# [[kv_namespaces]]
+# binding = "SUBS"
+# id = "<your-kv-namespace-id>"
+
+[vars]
+VAPID_SUBJECT = "mailto:push@ziyanzjzj.github.io"

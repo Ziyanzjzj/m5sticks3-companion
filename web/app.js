@@ -6,10 +6,11 @@ import {
   ACTS, actInfo, presenceFor, makeId, nowSec, chunkVoice, decodeWuf2, assembleVoice,
   VOICE_SR_OUT, VOICE_MAX_MS, ASSEMBLY_TIMEOUT_MS,
   eventInfo, groupEvents, weekly, weeklySummary, fmtSchedule, fmtHM, fmtAgo, fmtRemain, pad2,
-  encodeCfgHash, decodeCfgHash,
+  encodeCfgHash, decodeCfgHash, b64uToUint8, parseWorkerPushUrl,
 } from './protocol.js';
 
 const CFG_KEY = 'companion.config.v2';
+const WP_URL_KEY = 'companion.pushWorker.v1';
 const ONLINE_WINDOW_MS = 30000;   // §5
 const MAX_EVENTS = 3000;
 const MAX_MSGS = 1000;
@@ -620,10 +621,114 @@ $('btn-push-save').addEventListener('click', () => {
   const url = `${location.origin}${location.pathname}`;
   sendCmd(
     { cmd: 'push_cfg', token, url, test: !!token },
-    token ? '已保存，正在发送测试微信提醒…' : '已关闭微信离线提醒',
+    token ? '已保存，正在发送测试提醒…' : '已关闭设备离线提醒',
   );
   if (token) $('push-token').value = '';
 });
+
+// --- Native Home Screen PWA Web Push (Cloudflare Worker + APNs/FCM) ---
+async function refreshWebPushUi() {
+  const saved = localStorage.getItem(WP_URL_KEY) || '';
+  if (saved && !$('wp-url').value) $('wp-url').value = saved;
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+    $('wp-state').textContent = '需先添加到主屏幕';
+    $('btn-wp-disable').hidden = true;
+    return;
+  }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    $('wp-state').textContent = sub ? '本机已开启 ✅' : '未开启';
+    $('btn-wp-disable').hidden = !sub;
+  } catch {
+    $('wp-state').textContent = '未开启';
+  }
+}
+
+$('btn-wp-enable').addEventListener('click', async () => {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    toast('请先在 Safari 点分享 →「添加到主屏幕」，再从桌面小分身打开开启');
+    return;
+  }
+  const info = parseWorkerPushUrl($('wp-url').value.trim(), S.cfg?.petId || 'puppy01');
+  if (!info) {
+    toast('请粘贴完整的 Worker 推送地址（含 /push/... 和 ?secret=...）');
+    return;
+  }
+  const btn = $('btn-wp-enable');
+  btn.disabled = true;
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { toast('未允许通知权限，请在系统设置开启'); return; }
+    const keyRes = await fetch(`${info.base}/vapid-public-key`);
+    if (!keyRes.ok) throw new Error('获取公钥失败');
+    const { publicKey } = await keyRes.json();
+    if (!publicKey) throw new Error('Worker 尚未配置 VAPID_PUBLIC_KEY');
+
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    const appKey = b64uToUint8(publicKey);
+    if (sub) {
+      const prevKey = sub.options?.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey) : null;
+      const same = prevKey && prevKey.length === appKey.length && prevKey.every((b, i) => b === appKey[i]);
+      if (!same) { await sub.unsubscribe(); sub = null; }
+    }
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey });
+
+    const subRes = await fetch(`${info.base}/subscribe?secret=${encodeURIComponent(info.secret)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ petId: info.petId, subscription: sub.toJSON() }),
+    });
+    if (subRes.status === 403) throw new Error('secret 密钥不匹配');
+    if (!subRes.ok) throw new Error('订阅保存失败 (' + subRes.status + ')');
+
+    localStorage.setItem(WP_URL_KEY, info.pushUrl);
+    $('wp-url').value = info.pushUrl;
+    await refreshWebPushUi();
+    await sendCmd(
+      { cmd: 'push_cfg', token: info.pushUrl, url: `${location.origin}${location.pathname}`, test: true },
+      '本机推送已开启，正在发测试通知…',
+    );
+  } catch (err) {
+    toast('开启失败：' + (err.message || err));
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('btn-wp-disable').addEventListener('click', async () => {
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    const info = parseWorkerPushUrl($('wp-url').value.trim() || localStorage.getItem(WP_URL_KEY) || '', S.cfg?.petId || 'puppy01');
+    if (sub) {
+      if (info) {
+        fetch(`${info.base}/unsubscribe?secret=${encodeURIComponent(info.secret)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ petId: info.petId, endpoint: sub.endpoint }),
+        }).catch(() => {});
+      }
+      await sub.unsubscribe();
+    }
+    await refreshWebPushUi();
+    toast('已关闭本机推送');
+  } catch (err) {
+    toast('关闭失败：' + (err.message || err));
+  }
+});
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data?.type === 'push-open') {
+      showTab('chat');
+      requestInbox(true);
+      requestLog();
+    }
+  });
+}
+refreshWebPushUi();
 $('btn-ota').addEventListener('click', () => {
   const url = $('ota-url').value.trim();
   if (!/^https?:\/\/\S+/.test(url)) { toast('请输入 http:// 或 https:// 固件地址'); return; }

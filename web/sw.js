@@ -1,6 +1,6 @@
 // sw.js — app shell cache. Network-first for our files (updates show up on next load),
 // cache-first for the pinned (immutable) mqtt.js CDN build. Bump CACHE when the shell list changes.
-const CACHE = 'companion-shell-v10';
+const CACHE = 'companion-shell-v11';
 const MQTT_CDN = 'https://unpkg.com/mqtt@5.15.2/dist/mqtt.min.js';
 const ANIMS = [
   'idle', 'walk', 'happy', 'sad', 'sleep', 'angry', 'eat', 'wag', 'sit', 'headphone', 'coding', 'pet',
@@ -44,4 +44,35 @@ self.addEventListener('fetch', (e) => {
     (await caches.match(key, { ignoreSearch: true })) ||
     (req.mode === 'navigate' && (await caches.match('./index.html'))) ||
     new Response('离线且没有缓存', { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8' } })));
+});
+
+// Native Web Push (iOS 16.4+ Home Screen PWA & Android Chrome)
+self.addEventListener('push', (e) => {
+  let data = {};
+  try { data = e.data ? e.data.json() : {}; } catch { data = { body: e.data ? e.data.text() : '' }; }
+  const title = data.title || '🐾 小分身';
+  const body = data.body || '你有一条新消息～';
+  e.waitUntil(self.registration.showNotification(title, {
+    body,
+    icon: './icons/icon-192.png',
+    badge: './icons/icon-192.png',
+    tag: data.tag || 'companion-msg',
+    renotify: true,
+    data: { url: data.url || './' },
+  }));
+});
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const scopeUrl = new URL('./', self.registration.scope).href;
+  e.waitUntil((async () => {
+    const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const c of list) {
+      if (c.url.startsWith(scopeUrl) && 'focus' in c) {
+        c.postMessage({ type: 'push-open' });
+        return c.focus();
+      }
+    }
+    return self.clients.openWindow(scopeUrl);
+  })());
 });

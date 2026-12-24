@@ -60,4 +60,15 @@ assert.deepEqual(P.decodeCfgHash(tok), cfgIn);
 assert.equal(P.decodeCfgHash('#cfg=bad!!!'), null);
 assert.equal(P.decodeCfgHash('#cfg=' + P.encodeCfgHash({ broker: 'http://bad' })), null);
 
+// worker push URL parser
+assert.deepEqual(P.parseWorkerPushUrl('https://push.me.workers.dev/push/puppy01?secret=abc123'), {
+  base: 'https://push.me.workers.dev',
+  secret: 'abc123',
+  petId: 'puppy01',
+  pushUrl: 'https://push.me.workers.dev/push/puppy01?secret=abc123',
+});
+assert.equal(P.parseWorkerPushUrl('https://push.me.workers.dev/push?secret=abc123', 'pet9').petId, 'pet9');
+assert.equal(P.parseWorkerPushUrl('https://push.me.workers.dev/push/puppy01'), null);
+assert.equal(P.parseWorkerPushUrl('https://api.day.app/MyKey'), null);
+
 console.log('unit: protocol.js OK');

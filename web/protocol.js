@@ -255,3 +255,29 @@ export function decodeCfgHash(hash) {
     return null;
   }
 }
+
+export function b64uToUint8(str) {
+  const s = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+  const pad = s + '='.repeat((4 - (s.length % 4)) % 4);
+  const bin = atob(pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+export function parseWorkerPushUrl(raw, fallbackPetId = 'puppy01') {
+  try {
+    const u = new URL(String(raw || '').trim());
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    const secret = u.searchParams.get('secret') || '';
+    if (!secret) return null;
+    const m = u.pathname.replace(/\/+$/, '').match(/^\/push(?:\/([A-Za-z0-9_-]{1,23}))?$/);
+    if (!m) return null;
+    const petId = m[1] || fallbackPetId || 'puppy01';
+    const base = u.origin;
+    const pushUrl = `${base}/push/${petId}?secret=${encodeURIComponent(secret)}`;
+    return { base, secret, petId, pushUrl };
+  } catch {
+    return null;
+  }
+}
