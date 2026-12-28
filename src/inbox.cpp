@@ -39,6 +39,8 @@ char g_send_id[24];
 uint32_t g_send_n = 0;
 uint16_t g_send_sr = VOICE_REC_SR;
 uint16_t g_send_seq = 0, g_send_total = 0;
+uint32_t g_last_chunk_ms = 0;
+uint32_t g_next_sync_ms = 0;
 std::deque<std::string> g_sync_q;  // un-acked F_OUT ids queued for inbox/req backfill
 
 void receipt(const char* id, const char* status) {
@@ -187,6 +189,10 @@ void tick_play() {
 
 void tick_send() {
   if (!g_sending || !net::connected() || !net::outbox_empty()) return;
+  // Pace QoS0 WUF2 chunks to ~22 pkt/s (45 ms/chunk) so EMQX Cloud Serverless & mobile WSS
+  // never drop packets during bursts (prevents "部分丢失" partial clips).
+  uint32_t now = millis();
+  if (now - g_last_chunk_ms < 45) return;
   static uint8_t buf[core::WUF2_HDR + 2048];
   static int16_t fbuf[1024];
   store::Msg* fm = g_send_from_file ? store::find(g_send_id) : nullptr;
@@ -195,25 +201,29 @@ void tick_send() {
     g_send_from_file = false;
     return;
   }
-  for (int k = 0; k < 4 && g_send_seq < g_send_total; k++) {
+  if (g_send_seq < g_send_total) {
     uint32_t off = (uint32_t)g_send_seq * 1024;
     uint32_t n = min<uint32_t>(1024, g_send_n - off);
     const int16_t* pcm = g_rec + off;
     if (g_send_from_file) {
       n = store::voice_read(*fm, off, fbuf, n);
-      if (!n) { g_send_seq = g_send_total; break; }
+      if (!n) { g_send_seq = g_send_total; }
       pcm = fbuf;
     }
-    size_t len = core::wuf2_build(buf, sizeof buf, g_send_sr, g_send_seq, g_send_total,
-                                  g_send_id, pcm, n);
-    if (!net::publish(T_VOICE_FROM, buf, len)) return;
-    g_send_seq++;
+    if (g_send_seq < g_send_total) {
+      size_t len = core::wuf2_build(buf, sizeof buf, g_send_sr, g_send_seq, g_send_total,
+                                    g_send_id, pcm, n);
+      if (!net::publish(T_VOICE_FROM, buf, len)) return;
+      g_last_chunk_ms = now;
+      g_send_seq++;
+    }
   }
   if (g_send_seq >= g_send_total) {
     Serial.printf("[inbox] voice %s %s (%u chunks)\n", g_send_id,
                   g_send_from_file ? "backfilled" : "sent", g_send_total);
     g_sending = false;
     g_send_from_file = false;
+    g_next_sync_ms = now + 200;
   }
 }
 
@@ -233,7 +243,7 @@ void on_inbox_req(const uint8_t*, size_t) {
 
 void tick_sync() {
   if (g_sending || g_rec_on || g_rec_finishing || g_sync_q.empty() ||
-      !net::connected() || !net::outbox_empty()) return;
+      !net::connected() || !net::outbox_empty() || (int32_t)(millis() - g_next_sync_ms) < 0) return;
   std::string id = g_sync_q.front();
   g_sync_q.pop_front();
   store::Msg* m = store::find(id.c_str());
@@ -443,6 +453,23 @@ void tick_finish() {
   g_rec_accept = false;
   uint32_t n = g_rec_n.load();
   if (n < VOICE_REC_SR / 4) { ui::toast("没录到声音", 2000); return; }
+  // Gentle software AGC: ES8311 PGA gain defaults low in M5Unified, so boost quiet speech clearly.
+  int32_t peak = 0;
+  for (uint32_t i = 0; i < n; i++) {
+    int32_t v = g_rec[i] < 0 ? -(int32_t)g_rec[i] : (int32_t)g_rec[i];
+    if (v > peak) peak = v;
+  }
+  if (peak > 40 && peak < 20000) {
+    float gain = 22000.0f / (float)peak;
+    if (gain > 8.0f) gain = 8.0f;
+    for (uint32_t i = 0; i < n; i++) {
+      int32_t s = (int32_t)(g_rec[i] * gain);
+      if (s > 32767) s = 32767;
+      else if (s < -32768) s = -32768;
+      g_rec[i] = (int16_t)s;
+    }
+  }
+  Serial.printf("[inbox] rec peak=%ld samples=%u\n", (long)peak, (unsigned)n);
   std::string id = new_id();
   strncpy(g_send_id, id.c_str(), sizeof g_send_id - 1);
   g_send_id[sizeof g_send_id - 1] = 0;

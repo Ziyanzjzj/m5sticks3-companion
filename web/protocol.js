@@ -282,3 +282,39 @@ export function parseWorkerPushUrl(raw, fallbackPetId = 'puppy01') {
     return null;
   }
 }
+
+// Encode mono Int16 PCM to a standard 44-byte RIFF/WAVE file with gentle voice AGC.
+// Using <audio> + WAV Blob plays reliably on iOS Safari even with the Silent Switch ON.
+export function encodeWav(int16, sr = 16000) {
+  const n = int16.length;
+  let peak = 0;
+  for (let i = 0; i < n; i++) {
+    const v = int16[i] < 0 ? -int16[i] : int16[i];
+    if (v > peak) peak = v;
+  }
+  const silent = peak < 30;
+  const gain = !silent && peak < 24000 ? Math.min(12, 24000 / peak) : 1;
+  const buf = new ArrayBuffer(44 + n * 2);
+  const dv = new DataView(buf);
+  const wr = (off, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(off + i, s.charCodeAt(i)); };
+  wr(0, 'RIFF');
+  dv.setUint32(4, 36 + n * 2, true);
+  wr(8, 'WAVE');
+  wr(12, 'fmt ');
+  dv.setUint32(16, 16, true);         // PCM chunk size
+  dv.setUint16(20, 1, true);          // PCM format
+  dv.setUint16(22, 1, true);          // mono
+  dv.setUint32(24, sr, true);         // sample rate
+  dv.setUint32(28, sr * 2, true);     // byte rate
+  dv.setUint16(32, 2, true);          // block align
+  dv.setUint16(34, 16, true);         // bits per sample
+  wr(36, 'data');
+  dv.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) {
+    let s = gain === 1 ? int16[i] : Math.round(int16[i] * gain);
+    if (s > 32767) s = 32767;
+    else if (s < -32768) s = -32768;
+    dv.setInt16(44 + i * 2, s, true);
+  }
+  return { wav: new Uint8Array(buf), peak, gain, silent };
+}

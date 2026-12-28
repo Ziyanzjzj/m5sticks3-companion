@@ -72,4 +72,14 @@ assert.equal(P.parseWorkerPushUrl('https://push.me.workers.dev/push?secret=abc12
 assert.equal(P.parseWorkerPushUrl('https://push.me.workers.dev/push/puppy01'), null);
 assert.equal(P.parseWorkerPushUrl('https://api.day.app/MyKey'), null);
 
+// WAV encoder + gentle voice AGC + silence detection
+const quiet = Int16Array.from([0, 200, -400, 300, -200]);
+const w1 = P.encodeWav(quiet, 16000);
+assert.equal(w1.silent, false);
+assert.ok(w1.gain > 10 && w1.wav.length === 44 + quiet.length * 2);
+assert.equal(String.fromCharCode(...w1.wav.slice(0, 4)), 'RIFF');
+assert.equal(String.fromCharCode(...w1.wav.slice(8, 12)), 'WAVE');
+assert.equal(new DataView(w1.wav.buffer).getUint32(24, true), 16000);
+assert.equal(P.encodeWav(new Int16Array(100), 16000).silent, true);
+
 console.log('unit: protocol.js OK');

@@ -298,9 +298,15 @@ async function asmFinish(id) {
     unread: prev ? prev.unread : true, receipted: prev?.receipted,
   });
   if (!prev) notifyIncoming();
+  // If chunks were dropped in transit, request a single automatic backfill to patch the clip
+  if (partial && !retriedPartial.has(id)) {
+    retriedPartial.add(id);
+    setTimeout(() => requestInbox(true), 1200);
+  }
   // keep the buffer a minute so late chunks/meta can still patch a partial clip
   if (!a.done) { a.done = true; setTimeout(() => asm.delete(id), 60000); }
 }
+const retriedPartial = new Set();
 
 function notifyIncoming() {
   if (navigator.vibrate) navigator.vibrate(60);
@@ -514,10 +520,17 @@ async function playMsg(id) {
   const m = S.msgs.get(id);
   if (!m || !m.pcm) return;
   if (playingId === id) { audio.stop(); return; }
-  if (m.dir === 'in' && m.unread) sendMyReceipt(m, 'played');
+  // Start playback synchronously inside the click gesture (before any await) for iOS Safari!
+  const playPromise = audio.play(new Int16Array(m.pcm), m.sr);
+  if (m.dir === 'in' && m.unread && !m.partial) sendMyReceipt(m, 'played');
   playingId = id;
   els.get(id)?.classList.add('playing');
-  try { await audio.play(new Int16Array(m.pcm), m.sr); } catch (e) { toast('播放失败：' + e.message); }
+  try {
+    const res = await playPromise;
+    if (res?.silent) toast(m.partial ? '这条语音丢包较严重，几乎没有声音' : '这条语音录到的声音极小或为空白');
+  } catch (e) {
+    toast('播放失败：' + (e.message || e));
+  }
   els.get(id)?.classList.remove('playing');
   if (playingId === id) playingId = null;
 }

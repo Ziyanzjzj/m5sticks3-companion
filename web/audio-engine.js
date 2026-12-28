@@ -1,16 +1,19 @@
 // audio-engine.js — record a clip (mic -> mono int16 at any target rate) and play int16 clips.
 //
 // iOS Safari notes:
-//   - AudioContext must be created/resumed inside a user gesture (we do it on pointerdown).
-//   - The context rate is not controllable (often 48 kHz) so we resample in JS.
-//   - AudioWorklet preferred, ScriptProcessor fallback for old Safari.
+//   - Playback uses an HTML5 <audio> element with a WAV Blob URL (plus navigator.audioSession = 'playback')
+//     so voice messages play loudly even when the iPhone side Silent Switch is ON and never get stuck
+//     in Safari's 'interrupted' AudioContext state after backgrounding.
+//   - Recording uses AudioContext (AudioWorklet preferred, ScriptProcessor fallback).
+import { encodeWav } from './protocol.js';
 
 export class AudioEngine {
   constructor() {
     this.ctx = null;
     this.stream = null;
     this._rec = null;      // { parts: Float32Array[], node, source }
-    this._play = null;     // { src, resolve }
+    this._play = null;     // { el, url, resolve }
+    this._audioEl = null;  // reused <audio> element (keeps iOS gesture unlock)
     this.level = 0;        // live mic peak 0..1 while recording
   }
 
@@ -20,7 +23,7 @@ export class AudioEngine {
       if (!Ctx) throw new Error('浏览器不支持 Web Audio');
       this.ctx = new Ctx();
     }
-    if (this.ctx.state === 'suspended') await this.ctx.resume();
+    if (this.ctx.state !== 'running') await this.ctx.resume();
     return this.ctx;
   }
 
@@ -78,29 +81,45 @@ export class AudioEngine {
 
   cancelRecording() { this.stopRecording(); }
 
-  /** Play int16 PCM; resolves when finished or stopped. Stops any current clip. */
-  async play(int16, sr) {
+  /** Play int16 PCM via HTML5 <audio> WAV Blob; resolves with { silent, peak } when finished or stopped. */
+  play(int16, sr) {
     this.stop();
-    await this.ensureContext();
-    const buf = this.ctx.createBuffer(1, Math.max(1, int16.length), sr);
-    const ch = buf.getChannelData(0);
-    for (let i = 0; i < int16.length; i++) ch[i] = int16[i] / 32768;
-    const src = this.ctx.createBufferSource();
-    src.buffer = buf;
-    src.connect(this.ctx.destination);
-    return new Promise((resolve) => {
-      this._play = { src, resolve };
-      src.onended = () => { if (this._play && this._play.src === src) this._play = null; resolve(); };
-      src.start();
+    if ('audioSession' in navigator) {
+      try { navigator.audioSession.type = 'playback'; } catch {}
+    }
+    const { wav, peak, silent } = encodeWav(int16, sr || 16000);
+    const url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
+    if (!this._audioEl) {
+      this._audioEl = new Audio();
+      this._audioEl.playsInline = true;
+      this._audioEl.preload = 'auto';
+    }
+    const el = this._audioEl;
+    el.src = url;
+    el.volume = 1;
+    return new Promise((resolve, reject) => {
+      const done = (err) => {
+        if (this._play && this._play.url === url) this._play = null;
+        el.onended = null;
+        el.onerror = null;
+        try { URL.revokeObjectURL(url); } catch {}
+        if (err) reject(err); else resolve({ silent, peak });
+      };
+      this._play = { el, url, done };
+      el.onended = () => done();
+      el.onerror = () => done(new Error('音频解码失败'));
+      // Call el.play() synchronously inside the tap gesture for iOS Safari
+      const p = el.play();
+      if (p && typeof p.catch === 'function') p.catch((err) => done(err));
     });
   }
 
   stop() {
     if (!this._play) return;
-    const { src, resolve } = this._play;
+    const { el, done } = this._play;
     this._play = null;
-    try { src.stop(); } catch {}
-    resolve();
+    try { el.pause(); el.currentTime = 0; } catch {}
+    done();
   }
 }
 

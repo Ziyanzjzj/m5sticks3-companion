@@ -1,6 +1,6 @@
 // sw.js — app shell cache. Cache-first for versioned images/vendor (0 ms loads on mobile),
 // stale-while-revalidate for HTML/JS/CSS (instant open + silent background update).
-const CACHE = 'companion-shell-v18';
+const CACHE = 'companion-shell-v19';
 const SHELL = [
   './', './index.html', './app.js', './mqtt-client.js', './audio-engine.js', './protocol.js', './db.js',
   './style.css?v=18', './manifest.webmanifest', './vendor/mqtt.min.js',
