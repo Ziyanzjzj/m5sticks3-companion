@@ -162,7 +162,10 @@ mqtt.addEventListener('message', (e) => {
       const prev = S.online;
       S.online = text(payload).trim();
       renderOnline();
-      if (S.online === '1' && prev !== '1') requestInbox();
+      if (S.online === '1' && prev !== '1') {
+        requestInbox();
+        resendUndelivered();
+      }
       break;
     }
     case 'status': onStatus(json(payload), retained); break;
@@ -177,11 +180,13 @@ mqtt.addEventListener('message', (e) => {
 
 function onStatus(d, retained) {
   if (!d) return;
+  const wasOn = isOnline();
   S.status = d;
   // A retained status is a stale snapshot: only its own ts counts as a heartbeat.
   S.lastHb = retained ? (d.ts ? Math.min(Date.now(), d.ts * 1000) : 0) : Date.now();
   renderOnline();
   renderDevice();
+  if (!retained && !wasOn && isOnline()) resendUndelivered();
   if (!Number.isInteger(d.last_event_seq)) return;
   if (d.last_event_seq < S.lastSeq) resetEvents(); // device log was wiped / seq restarted
   else if (d.last_event_seq > S.lastSeq) requestLog();
@@ -203,12 +208,63 @@ async function resetEvents() {
 // ================= chat =================
 let lastMsgAt = 0;
 let inboxReqAt = 0;
+let lastResendCheckAt = 0;
+const retryAtMap = new Map();
 function requestInbox(force = false) {
   if (!mqtt.connected) return;
   const now = Date.now();
   if (!force && now - inboxReqAt < 4000) return;
   inboxReqAt = now;
   mqtt.publish('inbox/req', {}).catch(() => {});
+}
+
+function buildOutboxItems(m) {
+  if (m.type === 'text') {
+    return [{
+      suffix: 'inbox/to-pet',
+      payload: JSON.stringify({ id: m.id, type: 'text', text: m.text, ts: m.ts, show_at: m.show_at || 0 }),
+      metaOf: m.id,
+    }];
+  }
+  if (m.type === 'voice' && m.pcm) {
+    const sr = m.sr || VOICE_SR_OUT;
+    const frames = chunkVoice(m.id, new Int16Array(m.pcm), sr);
+    const meta = { id: m.id, type: 'voice', dur_ms: m.dur_ms, sr, chunks: frames.length, ts: m.ts, show_at: m.show_at || 0 };
+    return [{ suffix: 'inbox/to-pet', payload: JSON.stringify(meta), metaOf: m.id }, ...frames.map((f) => ({ suffix: 'voice/to-pet', payload: f }))];
+  }
+  return [];
+}
+
+function resendMsg(id, manual = false) {
+  const m = S.msgs.get(id);
+  if (!m || m.dir !== 'out' || RANK[m.status] >= RANK.delivered) return false;
+  const items = buildOutboxItems(m);
+  if (!items.length) return false;
+  retryAtMap.set(id, Date.now());
+  enqueue(items);
+  if (manual) toast(mqtt.connected ? '正在补发给设备…' : '已加入待发队列，连网后自动发送');
+  return true;
+}
+
+// When the device comes online after >2h offline (EMQX Serverless session expiry),
+// automatically re-deliver recent outgoing messages that never got a "delivered" receipt.
+// Device deduplicates strictly by message id (src/inbox.cpp).
+function resendUndelivered() {
+  if (!mqtt.connected || !isOnline()) return;
+  const now = Date.now();
+  if (now - lastResendCheckAt < 20000) return;
+  lastResendCheckAt = now;
+  const maxAgeMs = 7 * 24 * 3600 * 1000;
+  const pending = [...S.msgs.values()]
+    .filter((m) => m.dir === 'out' && m.status === 'sending' &&
+      now - (m.at || m.ts * 1000) >= 8000 &&
+      now - (m.at || m.ts * 1000) <= maxAgeMs &&
+      now - (retryAtMap.get(m.id) || 0) >= 30000)
+    .sort((a, b) => (a.at || 0) - (b.at || 0))
+    .slice(-10);
+  if (!pending.length) return;
+  for (const m of pending) resendMsg(m.id, false);
+  toast(`设备已上线，正在自动补发 ${pending.length} 条未送达消息…`);
 }
 
 async function saveMsg(m) {
@@ -505,9 +561,11 @@ function renderMsg(m) {
   if (m.partial) meta.push('部分丢失');
   const st = statusText(m);
   if (st) meta.push(`<span class="st st-${m.status}">${st}</span>`);
+  if (m.dir === 'out' && m.status === 'sending') meta.push('<button type="button" class="retry-btn">重发</button>');
   el.innerHTML = (m.dir === 'in' ? '<div class="av av-idle av-face"></div>' : '') +
     `<div class="msg-col">${body}<div class="meta">${meta.join(' · ')}</div></div>`;
   if (m.type === 'voice') el.querySelector('.bubble').addEventListener('click', () => playMsg(m.id));
+  el.querySelector('.retry-btn')?.addEventListener('click', () => resendMsg(m.id, true));
   if (nearBottom) scrollChat(true);
 }
 

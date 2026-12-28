@@ -160,6 +160,7 @@ main { flex: 1; min-height: 0; position: relative; }
 .meta .st-delivered { color: var(--blue); }
 .meta .st-read, .meta .st-played { color: var(--ok); }
 .meta .st-queued { color: var(--brand); }
+.meta .retry-btn { color: var(--brand); font-size: 11px; text-decoration: underline; padding: 0 2px; }
 .meta .sched { color: #b8860b; }
 @media (prefers-color-scheme: dark) { .meta .sched { color: var(--gold); } }
 .voice-bubble { display: flex; align-items: center; gap: 8px; min-width: 96px; text-align: left; }
