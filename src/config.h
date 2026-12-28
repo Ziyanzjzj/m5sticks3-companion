@@ -3,7 +3,7 @@
 // Contract: docs/07-companion-protocol.md
 #pragma once
 
-#define FW_VERSION "2.2.0"
+#define FW_VERSION "2.3.0"
 
 // ---------- MQTT topics (full topic = "pet/" PET_ID "/" <suffix>) ----------
 #define TOPIC_BASE_PREFIX        "pet/"
@@ -15,11 +15,16 @@
 #define T_LOG_REQ       "log/req"
 #define T_INBOX_REQ     "inbox/req"
 #define T_CMD           "cmd"
+#define T_MB_TO_SUB     "mb/to/#"
 // pet -> phone
 #define T_ONLINE        "online"
 #define T_STATUS        "status"
 #define T_INBOX_FROM    "inbox/from-pet"
 #define T_VOICE_FROM    "voice/from-pet"
+#define T_MB_FROM_PFX   "mb/from/"
+#define T_MB_TO_PFX     "mb/to/"
+#define T_MB_MISS       "mb/from/_miss"
+#define T_MB_RCPT_PFX   "mb/from/_rcpt/"
 #define T_RECEIPT       "receipt"
 #define T_EVENT         "event"
 #define T_LOG           "log"

@@ -315,6 +315,9 @@ void play_ball() {
 
 void miss_you() {
   event(core::EV_MISS_YOU);
+  char mb[64];
+  snprintf(mb, sizeof mb, "{\"seq\":%u,\"ts\":%u}", (unsigned)g_ring.last_seq, (unsigned)now_ts());
+  net::post(T_MB_MISS, mb, true);  // retained miss_you alert (survives immediate power-off!)
   buddy::play(core::A_PET, 3000);
   buddy::hearts(3000);
   ui::toast("已告诉他", 3000);
@@ -357,6 +360,7 @@ std::string status_json() {
   d["volume"] = audio::volume();
   d["push"] = push::configured();
   d["theme"] = g_xmas_skin ? "xmas" : "default";
+  d["mb"] = true;
   std::string out;
   serializeJson(d, out);
   return out;

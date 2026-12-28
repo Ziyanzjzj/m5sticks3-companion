@@ -389,6 +389,15 @@ std::string html_escape(const char* s) {
   return out;
 }
 
+bool topic_match(const char* pattern, const char* suffix) {
+  if (!pattern || !suffix) return false;
+  size_t plen = strlen(pattern);
+  if (plen >= 2 && pattern[plen - 2] == '/' && pattern[plen - 1] == '#') {
+    return strncmp(suffix, pattern, plen - 1) == 0;
+  }
+  return strcmp(pattern, suffix) == 0;
+}
+
 PushTarget parse_push_config(const char* raw) {
   PushTarget t;
   if (!raw) return t;

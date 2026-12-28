@@ -170,13 +170,44 @@ mqtt.addEventListener('message', (e) => {
     }
     case 'status': onStatus(json(payload), retained); break;
     case 'presence': S.presence = payload.length ? json(payload) : null; renderPresence(); break;
-    case 'inbox/from-pet': onInbox(json(payload)); break;
-    case 'voice/from-pet': onVoiceChunk(payload); break;
+    case 'inbox/from-pet': onInbox(json(payload), false); break;
+    case 'voice/from-pet': onVoiceChunk(payload, false); break;
     case 'receipt': onReceipt(json(payload)); break;
     case 'event': onEvent(json(payload)); break;
     case 'log': onLog(json(payload)); break;
+    default:
+      if (suffix.startsWith('mb/from/')) onMailboxFrom(suffix, payload);
+      break;
   }
 });
+
+function clearMailboxFrom(id, chunks = 0) {
+  if (!mqtt.connected || !id) return;
+  mqtt.publish(`mb/from/${id}`, '', { retain: true }).catch(() => {});
+  for (let i = 0; i < chunks; i++) {
+    mqtt.publish(`mb/from/${id}/${i}`, '', { retain: true }).catch(() => {});
+  }
+}
+
+function onMailboxFrom(suffix, payload) {
+  if (!payload || payload.length === 0) return; // empty retained clear echo
+  if (suffix === 'mb/from/_miss') {
+    const d = json(payload);
+    if (d && (!d.ts || nowSec() - d.ts < 86400)) {
+      showMiss({ seq: d.seq || 0, ts: d.ts || nowSec(), fromMailbox: true });
+    }
+    return;
+  }
+  if (suffix.startsWith('mb/from/_rcpt/')) {
+    const r = json(payload);
+    if (r) onReceipt(r);
+    mqtt.publish(suffix, '', { retain: true }).catch(() => {});
+    return;
+  }
+  const rest = suffix.slice('mb/from/'.length);
+  if (!rest.includes('/')) onInbox(json(payload), true);
+  else onVoiceChunk(payload, true);
+}
 
 function onStatus(d, retained) {
   if (!d) return;
@@ -219,18 +250,28 @@ function requestInbox(force = false) {
 }
 
 function buildOutboxItems(m) {
+  const useMb = S.status?.mb === true;
   if (m.type === 'text') {
-    return [{
-      suffix: 'inbox/to-pet',
-      payload: JSON.stringify({ id: m.id, type: 'text', text: m.text, ts: m.ts, show_at: m.show_at || 0 }),
-      metaOf: m.id,
-    }];
+    const payload = JSON.stringify({ id: m.id, type: 'text', text: m.text, ts: m.ts, show_at: m.show_at || 0 });
+    const out = [{ suffix: `mb/to/${m.id}`, payload, retain: true, metaOf: m.id }];
+    // Backward compat with v2.2.0 devices that don't yet subscribe to mb/to/#
+    if (!useMb) out.push({ suffix: 'inbox/to-pet', payload, retain: false });
+    return out;
   }
   if (m.type === 'voice' && m.pcm) {
     const sr = m.sr || VOICE_SR_OUT;
     const frames = chunkVoice(m.id, new Int16Array(m.pcm), sr);
-    const meta = { id: m.id, type: 'voice', dur_ms: m.dur_ms, sr, chunks: frames.length, ts: m.ts, show_at: m.show_at || 0 };
-    return [{ suffix: 'inbox/to-pet', payload: JSON.stringify(meta), metaOf: m.id }, ...frames.map((f) => ({ suffix: 'voice/to-pet', payload: f }))];
+    const meta = JSON.stringify({ id: m.id, type: 'voice', dur_ms: m.dur_ms, sr, chunks: frames.length, ts: m.ts, show_at: m.show_at || 0 });
+    if (useMb) {
+      return [
+        { suffix: `mb/to/${m.id}`, payload: meta, retain: true, metaOf: m.id },
+        ...frames.map((f, i) => ({ suffix: `mb/to/${m.id}/${i}`, payload: f, retain: true })),
+      ];
+    }
+    return [
+      { suffix: 'inbox/to-pet', payload: meta, retain: false, metaOf: m.id },
+      ...frames.map((f) => ({ suffix: 'voice/to-pet', payload: f, retain: false })),
+    ];
   }
   return [];
 }
@@ -286,23 +327,28 @@ function onReceipt(r) {
   if (r && r.id && RANK[r.status] !== undefined) setMsgStatus(r.id, r.status);
 }
 
-function onInbox(m) {
+function onInbox(m, fromMb = false) {
   if (!m || !m.id) return;
   if (m.type === 'text') {
     const prev = S.msgs.get(m.id);
     if (prev) {
+      if (fromMb) clearMailboxFrom(m.id, 0);
       if (!prev.unread) enqueue([{ suffix: 'receipt/to-pet', payload: JSON.stringify({ id: m.id, status: 'read', ts: nowSec() }) }]);
       return;
     }
-    saveMsg({ id: m.id, dir: 'in', type: 'text', text: String(m.text || '').slice(0, 200), ts: m.ts || nowSec(), unread: true });
+    saveMsg({ id: m.id, dir: 'in', type: 'text', text: String(m.text || '').slice(0, 200), ts: m.ts || nowSec(), unread: true })
+      .then(() => { if (fromMb) clearMailboxFrom(m.id, 0); });
     notifyIncoming();
   } else if (m.type === 'voice') {
     if (voiceDone(m.id)) {
+      if (fromMb) clearMailboxFrom(m.id, m.chunks || 0);
       const prev = S.msgs.get(m.id);
       if (prev && !prev.unread) enqueue([{ suffix: 'receipt/to-pet', payload: JSON.stringify({ id: m.id, status: 'played', ts: nowSec() }) }]);
       return;
     }
-    asmPiece(m.id).meta = m;
+    const a = asmPiece(m.id);
+    a.meta = m;
+    if (fromMb) a.fromMb = true;
     asmCheck(m.id);
   }
 }
@@ -320,10 +366,15 @@ function asmPiece(id) {
   return a;
 }
 
-function onVoiceChunk(buf) {
+function onVoiceChunk(buf, fromMb = false) {
   const f = decodeWuf2(buf);
-  if (!f || !f.id || f.bits !== 16 || f.ch !== 1 || voiceDone(f.id)) return;
+  if (!f || !f.id || f.bits !== 16 || f.ch !== 1) return;
+  if (voiceDone(f.id)) {
+    if (fromMb) clearMailboxFrom(f.id, f.total);
+    return;
+  }
   const a = asmPiece(f.id);
+  if (fromMb) a.fromMb = true;
   a.chunks.set(f.seq, f.pcm);
   a.total = Math.max(a.total, f.total);
   a.sr = f.sr;
@@ -354,6 +405,7 @@ async function asmFinish(id) {
     unread: prev ? prev.unread : true, receipted: prev?.receipted,
   });
   if (!prev) notifyIncoming();
+  if (a.fromMb) clearMailboxFrom(id, total);
   // If chunks were dropped in transit, request a single automatic backfill to patch the clip
   if (partial && !retriedPartial.has(id)) {
     retriedPartial.add(id);
@@ -376,9 +428,20 @@ function markTextsRead() {
     if (m.dir === 'in' && m.type === 'text' && m.unread) sendMyReceipt(m, 'read');
   }
 }
+let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    hiddenAt = Date.now();
+    return;
+  }
   markTextsRead();
-  if (document.visibilityState === 'visible') requestInbox();
+  // On iOS, backgrounding kills the WebSocket silently; force instant reconnect instead of waiting 30 s keepalive
+  if (hiddenAt && Date.now() - hiddenAt > 10000 && S.cfg) {
+    hiddenAt = 0;
+    mqtt.reconnectNow();
+  } else {
+    requestInbox();
+  }
 });
 
 function sendMyReceipt(m, status) {
@@ -401,18 +464,16 @@ async function sendText(t) {
   const m = { id: makeId('p'), dir: 'out', type: 'text', text: t, ts: nowSec(), show_at: S.schedAt, status: 'queued' };
   await saveMsg(m);
   scrollChat(true);
-  enqueue([{ suffix: 'inbox/to-pet', payload: JSON.stringify({ id: m.id, type: 'text', text: t, ts: m.ts, show_at: m.show_at }), metaOf: m.id }]);
+  enqueue(buildOutboxItems(m));
   clearSchedule();
 }
 
 async function sendVoice(pcm, durMs) {
   const id = makeId('p');
-  const frames = chunkVoice(id, pcm, VOICE_SR_OUT);
   const m = { id, dir: 'out', type: 'voice', sr: VOICE_SR_OUT, pcm: pcm.buffer, dur_ms: durMs, ts: nowSec(), show_at: S.schedAt, status: 'queued' };
   await saveMsg(m);
   scrollChat(true);
-  const meta = { id, type: 'voice', dur_ms: durMs, sr: VOICE_SR_OUT, chunks: frames.length, ts: m.ts, show_at: m.show_at };
-  enqueue([{ suffix: 'inbox/to-pet', payload: JSON.stringify(meta), metaOf: id }, ...frames.map((f) => ({ suffix: 'voice/to-pet', payload: f }))]);
+  enqueue(buildOutboxItems(m));
   clearSchedule();
 }
 
@@ -1012,7 +1073,10 @@ function showMiss(e) {
 async function closeMiss() {
   $('miss-banner').hidden = true;
   document.body.classList.remove('missing');
-  if (missShown) { S.missAck = missShown.seq; await db.put('kv', S.missAck, 'missAck'); }
+  if (missShown?.fromMailbox && mqtt.connected) {
+    mqtt.publish('mb/from/_miss', '', { retain: true }).catch(() => {});
+  }
+  if (missShown && missShown.seq) { S.missAck = Math.max(S.missAck, missShown.seq); await db.put('kv', S.missAck, 'missAck'); }
 }
 $('btn-miss-back').addEventListener('click', async () => {
   if (await sendCmd({ cmd: 'miss_back' }, `已告诉${S.who}：我也想你 💗`)) closeMiss();

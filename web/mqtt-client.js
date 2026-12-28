@@ -1,7 +1,7 @@
 // mqtt-client.js — thin wrapper over mqtt.js (window.mqtt, pinned CDN build in index.html).
 // Events: 'conn' (detail: connecting|connected|disconnected|error), 'message' (detail: {suffix, payload, retained}).
 
-const SUBS = ['online', 'status', 'presence', 'inbox/from-pet', 'voice/from-pet', 'receipt', 'event', 'log'];
+const SUBS = ['online', 'status', 'presence', 'inbox/from-pet', 'voice/from-pet', 'receipt', 'event', 'log', 'mb/from/#'];
 
 export class CompanionMqtt extends EventTarget {
   constructor() {
@@ -55,6 +55,10 @@ export class CompanionMqtt extends EventTarget {
   disconnect() {
     if (this.client) { try { this.client.end(true); } catch {} }
     this.client = null;
+  }
+
+  reconnectNow() {
+    if (this.config) this.connect(this.config);
   }
 
   _emit(name, detail) { this.dispatchEvent(new CustomEvent(name, { detail })); }

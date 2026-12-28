@@ -27,9 +27,9 @@ constexpr size_t kMaxSubs = 12;
 Sub g_subs[kMaxSubs];
 size_t g_n_subs = 0;
 
-struct Out { const char* suffix; std::string payload; bool retain; };
+struct Out { std::string suffix; std::string payload; bool retain; };
 std::deque<Out> g_outbox;
-constexpr size_t kOutboxMax = 48;
+constexpr size_t kOutboxMax = 64;
 
 WiFiClientSecure g_tls;
 PubSubClient     g_mqtt(g_tls);
@@ -126,7 +126,7 @@ void onMqttMessage(char* topic, byte* payload, unsigned int len) {
   if (strlen(topic) <= prefix_len) return;
   const char* suffix = topic + prefix_len;
   for (size_t i = 0; i < g_n_subs; ++i) {
-    if (strcmp(g_subs[i].suffix, suffix) == 0) {
+    if (core::topic_match(g_subs[i].suffix, suffix)) {
       if (g_subs[i].handler) g_subs[i].handler(payload, len);
       return;
     }
@@ -212,7 +212,7 @@ void drainOutbox() {
   // A few per tick keeps the UI responsive during bursts (e.g. log paging).
   for (int i = 0; i < 4 && !g_outbox.empty() && connected(); i++) {
     Out& o = g_outbox.front();
-    if (!publish(o.suffix, (const uint8_t*)o.payload.data(), o.payload.size(), o.retain)) return;
+    if (!publish(o.suffix.c_str(), (const uint8_t*)o.payload.data(), o.payload.size(), o.retain)) return;
     g_outbox.pop_front();
   }
 }
@@ -243,7 +243,7 @@ void bridgeDispatch(const char* sfx, const uint8_t* p, size_t n) {
     return;
   }
   for (size_t i = 0; i < g_n_subs; ++i)
-    if (!strcmp(g_subs[i].suffix, sfx)) { if (g_subs[i].handler) g_subs[i].handler(p, n); return; }
+    if (core::topic_match(g_subs[i].suffix, sfx)) { if (g_subs[i].handler) g_subs[i].handler(p, n); return; }
 }
 
 void tickBridge() {
@@ -430,10 +430,10 @@ void post(const char* suffix, const std::string& payload, bool retain) {
   if (g_outbox.size() >= kOutboxMax) {
     // drop the oldest event first: events are re-fetchable via log/req, receipts are not
     auto it = g_outbox.begin();
-    while (it != g_outbox.end() && strcmp(it->suffix, T_EVENT)) ++it;
+    while (it != g_outbox.end() && it->suffix != T_EVENT) ++it;
     g_outbox.erase(it != g_outbox.end() ? it : g_outbox.begin());
   }
-  g_outbox.push_back({suffix, payload, retain});
+  g_outbox.push_back({suffix ? std::string(suffix) : std::string(), payload, retain});
 }
 
 bool outbox_empty() { return g_outbox.empty(); }

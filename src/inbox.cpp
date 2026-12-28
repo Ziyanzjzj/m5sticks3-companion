@@ -37,17 +37,57 @@ bool g_sending = false;
 bool g_send_from_file = false;
 char g_send_id[24];
 uint32_t g_send_n = 0;
+uint32_t g_send_dur = 0;
 uint16_t g_send_sr = VOICE_REC_SR;
 uint16_t g_send_seq = 0, g_send_total = 0;
 uint32_t g_last_chunk_ms = 0;
 uint32_t g_next_sync_ms = 0;
 std::deque<std::string> g_sync_q;  // un-acked F_OUT ids queued for inbox/req backfill
 
+// Retained cloud mailbox cleanup queue (clears mb/to/<id> and mb/to/<id>/<seq> after local store)
+struct MbClear { char id[24]; uint16_t next; uint16_t total; bool meta_done; };
+std::deque<MbClear> g_mb_clear;
+uint32_t g_last_clear_ms = 0;
+
+void queue_mb_clear(const char* id, uint16_t chunks) {
+  if (!core::valid_id(id)) return;
+  for (auto& c : g_mb_clear) {
+    if (!strcmp(c.id, id)) { if (chunks > c.total) c.total = chunks; return; }
+  }
+  MbClear c = {};
+  strncpy(c.id, id, sizeof c.id - 1);
+  c.total = chunks;
+  g_mb_clear.push_back(c);
+}
+
+void tick_mb_clear() {
+  if (g_mb_clear.empty() || !net::connected() || !net::outbox_empty()) return;
+  uint32_t now = millis();
+  if (now - g_last_clear_ms < 25) return;
+  MbClear& c = g_mb_clear.front();
+  char t[64];
+  if (!c.meta_done) {
+    snprintf(t, sizeof t, "%s%s", T_MB_TO_PFX, c.id);
+    if (!net::publish(t, nullptr, 0, true)) return;
+    c.meta_done = true;
+    g_last_clear_ms = now;
+  } else if (c.next < c.total) {
+    snprintf(t, sizeof t, "%s%s/%u", T_MB_TO_PFX, c.id, (unsigned)c.next);
+    if (!net::publish(t, nullptr, 0, true)) return;
+    c.next++;
+    g_last_clear_ms = now;
+  }
+  if (c.meta_done && c.next >= c.total) g_mb_clear.pop_front();
+}
+
 void receipt(const char* id, const char* status) {
-  char b[128];
+  char b[128], mb[64];
   snprintf(b, sizeof b, "{\"id\":\"%s\",\"status\":\"%s\",\"ts\":%u}", id, status,
            (unsigned)pet::now_ts());
   net::post(T_RECEIPT, b);
+  // Mirror to retained cloud mailbox so phone sees delivered/read/played even after device powers off
+  snprintf(mb, sizeof mb, "%s%s", T_MB_RCPT_PFX, id);
+  net::post(mb, b, true);
 }
 
 bool visible(const store::Msg& m) {
@@ -78,7 +118,11 @@ void on_inbox(const uint8_t* p, size_t n) {
   const char* type = d["type"] | "";
   if (!core::valid_id(id)) return;
   Serial.printf("[inbox] meta %s %s\n", id, type);
-  if (store::find(id)) { receipt(id, "delivered"); return; }   // QoS1 redelivery
+  if (store::find(id)) {
+    receipt(id, "delivered");
+    queue_mb_clear(id, !strcmp(type, "voice") ? (uint16_t)(d["chunks"] | 0) : 0);
+    return;
+  }   // QoS1 / retained redelivery
   uint32_t ts = d["ts"] | 0u;
   if (!ts) ts = pet::now_ts();
   uint32_t show_at = d["show_at"] | 0u;
@@ -102,13 +146,20 @@ void on_inbox(const uint8_t* p, size_t n) {
   }
   memcpy(m.text, t, len);
   accept(m);
+  queue_mb_clear(id, 0);
 }
 
 void on_voice(const uint8_t* p, size_t n) {
   core::Wuf2 w;
   if (!core::wuf2_parse(p, n, w) || w.total > core::VOICE_MAX_CHUNKS) return;
-  if (store::find(w.id)) return;                                // late duplicate
+  if (store::find(w.id)) { queue_mb_clear(w.id, w.total); return; }   // late duplicate
   g_asm.get(w.id, millis()).chunk(w, millis());
+}
+
+void on_mb_to(const uint8_t* p, size_t n) {
+  if (!p || n == 0) return;  // empty payload = retained slot cleared
+  if (p[0] == '{') on_inbox(p, n);
+  else if (n >= 4 && !memcmp(p, "WUF2", 4)) on_voice(p, n);
 }
 
 void on_receipt(const uint8_t* p, size_t n) {
@@ -140,6 +191,7 @@ void finish_voice(uint32_t now) {
   Serial.printf("[inbox] voice %s done: %u/%u chunks, %u ms%s%s\n", m.id, a.n_got, a.total,
                 (unsigned)m.dur_ms, partial ? " PARTIAL" : "", a.oom ? " OOM" : "");
   bool ok = n && store::voice_write(m, a.buf.get(), n);
+  uint16_t clear_chunks = a.total;
   g_asm.drop(i);
   if (!ok) {
     // still acknowledge (contract has no failure receipt); show a placeholder
@@ -149,6 +201,7 @@ void finish_voice(uint32_t now) {
     strcpy(m.text, "[语音存储失败]");
   }
   accept(m);
+  queue_mb_clear(m.id, clear_chunks);
 }
 
 void tick_scheduled() {
@@ -213,17 +266,29 @@ void tick_send() {
     if (g_send_seq < g_send_total) {
       size_t len = core::wuf2_build(buf, sizeof buf, g_send_sr, g_send_seq, g_send_total,
                                     g_send_id, pcm, n);
-      if (!net::publish(T_VOICE_FROM, buf, len)) return;
+      char mb_t[64];
+      snprintf(mb_t, sizeof mb_t, "%s%s/%u", T_MB_FROM_PFX, g_send_id, (unsigned)g_send_seq);
+      // Retain in EMQX cloud mailbox so phone can fetch even if device powers off right after sending!
+      if (!net::publish(mb_t, buf, len, true)) return;
       g_last_chunk_ms = now;
       g_send_seq++;
     }
   }
   if (g_send_seq >= g_send_total) {
+    bool live = !g_send_from_file;
     Serial.printf("[inbox] voice %s %s (%u chunks)\n", g_send_id,
-                  g_send_from_file ? "backfilled" : "sent", g_send_total);
+                  live ? "sent" : "backfilled", g_send_total);
     g_sending = false;
     g_send_from_file = false;
     g_next_sync_ms = now + 200;
+    if (live) {
+      // Fire push notification AFTER all chunks are safely retained on EMQX!
+      char title[64];
+      snprintf(title, sizeof title, "🎙 小分身发来语音（%u秒）",
+               (unsigned)max<uint32_t>(1, (g_send_dur + 500) / 1000));
+      push::notify(title, "语音已存云端，点开小分身即可直接收听～");
+      ui::toast("语音已送达云端", 2000);
+    }
   }
 }
 
@@ -257,11 +322,14 @@ void tick_sync() {
     d["show_at"] = 0;
     std::string s;
     serializeJson(d, s);
-    net::post(T_INBOX_FROM, s);
+    char mb_t[64];
+    snprintf(mb_t, sizeof mb_t, "%s%s", T_MB_FROM_PFX, m->id);
+    net::post(mb_t, s, true);
   } else if (m->type == store::T_VOICE && (m->flags & store::F_FILE) && m->vbytes > 0) {
     strncpy(g_send_id, m->id, sizeof g_send_id - 1);
     g_send_id[sizeof g_send_id - 1] = 0;
     g_send_n = m->vbytes / 2;
+    g_send_dur = m->dur_ms;
     g_send_sr = core::valid_sr(m->sr) ? m->sr : VOICE_REC_SR;
     g_send_total = (g_send_n + 1023) / 1024;
     g_send_seq = 0;
@@ -277,7 +345,9 @@ void tick_sync() {
     d["show_at"] = 0;
     std::string s;
     serializeJson(d, s);
-    net::post(T_INBOX_FROM, s);
+    char mb_t[64];
+    snprintf(mb_t, sizeof mb_t, "%s%s", T_MB_FROM_PFX, m->id);
+    net::post(mb_t, s, true);
   }
 }
 
@@ -309,6 +379,7 @@ void begin() {
   });
   net::on(T_INBOX_TO, on_inbox);
   net::on(T_VOICE_TO, on_voice);
+  net::on(T_MB_TO_SUB, on_mb_to);
   net::on(T_RECEIPT_TO, on_receipt);
   net::on(T_INBOX_REQ, on_inbox_req);
 }
@@ -323,6 +394,7 @@ void tick() {
   tick_finish();
   tick_sync();
   tick_send();
+  tick_mb_clear();
 }
 
 int unread() {
@@ -402,7 +474,9 @@ void send_reply(const char* text) {
   d["show_at"] = 0;
   std::string s;
   serializeJson(d, s);
-  net::post(T_INBOX_FROM, s);
+  char mb_t[64];
+  snprintf(mb_t, sizeof mb_t, "%s%s", T_MB_FROM_PFX, id.c_str());
+  net::post(mb_t, s, true);   // retained cloud mailbox (survives immediate power-off!)
   add_sent(id.c_str(), store::T_TEXT, text, 0);
   pet::event(core::EV_REPLY_SENT, id.c_str(), text);
   pet::interacted();
@@ -480,6 +554,7 @@ void tick_finish() {
   g_send_from_file = false;
   g_sending = true;
   uint32_t dur = n * 1000ULL / VOICE_REC_SR;
+  g_send_dur = dur;
   JsonDocument d;
   d["id"] = id;
   d["type"] = "voice";
@@ -490,21 +565,19 @@ void tick_finish() {
   d["show_at"] = 0;
   std::string s;
   serializeJson(d, s);
-  net::post(T_INBOX_FROM, s);
+  char mb_t[64];
+  snprintf(mb_t, sizeof mb_t, "%s%s", T_MB_FROM_PFX, g_send_id);
+  net::post(mb_t, s, true);   // retained cloud mailbox
   store::Msg* saved = add_sent(g_send_id, store::T_VOICE, "", dur);
   if (saved && store::voice_write(*saved, g_rec, n)) store::save();
   pet::event(core::EV_VOICE_SENT, g_send_id, "", dur);
   pet::voice_sent();
-  char title[64];
-  snprintf(title, sizeof title, "🎙 小分身发来语音（%u秒）",
-           (unsigned)max<uint32_t>(1, (dur + 500) / 1000));
-  push::notify(title, "点开小分身网页即可自动同步并收听语音～");
-  ui::toast("已发送", 2000);
+  ui::toast("正在上传语音...", 2500);
 }
 }  // namespace
 
 bool recording() { return g_rec_on; }
 uint32_t rec_ms() { return g_rec_on ? millis() - g_rec_start : 0; }
-bool sending() { return g_sending || !g_sync_q.empty(); }
+bool sending() { return g_sending || !g_sync_q.empty() || !g_mb_clear.empty(); }
 
 }  // namespace inbox

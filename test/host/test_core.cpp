@@ -452,6 +452,14 @@ static bool test_portal_and_ota_helpers() {
   auto wh = parse_push_config("https://api.day.app/MyBarkKey123");
   CHECK(wh.kind == PUSH_WEBHOOK && wh.endpoint == "https://api.day.app/MyBarkKey123");
   CHECK(parse_push_config("bad token with space").kind == PUSH_NONE);
+
+  // wildcard topic matcher
+  CHECK(topic_match("inbox/to-pet", "inbox/to-pet"));
+  CHECK(!topic_match("inbox/to-pet", "inbox/to-pet/1"));
+  CHECK(topic_match("mb/to/#", "mb/to/p_abc_1234"));
+  CHECK(topic_match("mb/to/#", "mb/to/p_abc_1234/0"));
+  CHECK(!topic_match("mb/to/#", "mb/from/d_abc_1234"));
+  CHECK(!topic_match("mb/to/#", "mb/to"));
   return true;
 }
 

@@ -179,6 +179,8 @@ struct LowBattFsm {
 bool is_placeholder_cred(const char* s);
 bool valid_ota_url(const char* url);
 std::string html_escape(const char* s);
+// Match MQTT topic suffix against subscription pattern (exact or trailing "/#").
+bool topic_match(const char* pattern, const char* suffix);
 
 enum PushKind : uint8_t { PUSH_NONE, PUSH_PUSHPLUS, PUSH_SERVERCHAN, PUSH_WEBHOOK };
 struct PushTarget {
